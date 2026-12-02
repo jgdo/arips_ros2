@@ -20,6 +20,7 @@
   <exec_depend>joint_state_broadcaster</exec_depend>
   <exec_depend>forward_command_controller</exec_depend>
   <exec_depend>feetech_ros2_driver</exec_depend>
+  <exec_depend>azure_kinect_ros_driver</exec_depend>
   <exec_depend>arips_maps</exec_depend>
   <exec_depend>arips_description</exec_depend>
   <exec_depend>arips_moveit_config</exec_depend>

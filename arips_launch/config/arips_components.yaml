@@ -20,7 +20,7 @@ components:
     file: launch/servo_control.launch.py
     dependencies: [base_power]
   kinect:
-    package: kinect_ros2
+    package: arips_launch
     file: launch/kinect.launch.py
     dependencies: [base_power]
   localization:

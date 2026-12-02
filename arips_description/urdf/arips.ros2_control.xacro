@@ -21,11 +21,11 @@
 
                     <!-- Optional Joint Parameters -->
                     <param name="operating_mode">0</param>  <!-- 0=Position, 1=Velocity, 2=PWM [default: 1] -->
-                    <param name="min_position">-1.65806</param>  <!-- Min position limit in radians (default: 0.0) -->
+                    <param name="min_position">-1.570796</param>  <!-- Min position limit in radians (default: 0.0) -->
                     <param name="max_position">0.5236</param>
                     <param name="max_velocity_steps">3400</param>  <!-- Motor's max velocity in steps/s, model-dependent: STS3215=3400, STS3032=2900 (default: 3400) -->
                     <param name="max_velocity">5.22</param>  <!-- Max velocity limit in rad/s (default: 5.22) -->
-                    <param name="position_center_steps">1173</param>  <!-- Motor step mapped to 0 rad: 0-4095 (default: 4095 → [0, 2π); set to 2048 for [−π, +π]) -->
+                    <param name="position_center_steps">1216</param>  <!-- Motor step mapped to 0 rad: 0-4095 (default: 4095 → [0, 2π); set to 2048 for [−π, +π]) -->
 
                     <!-- Optional EEPROM parameters (omit any line to preserve the existing EEPROM value): -->
                     <!-- <param name="p_coefficient">32</param> -->   <!-- P gain (0-255): addr 21 (Mode 0) -->

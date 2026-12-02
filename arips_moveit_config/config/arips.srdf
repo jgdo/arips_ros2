@@ -71,12 +71,12 @@
     <end_effector name="claw" parent_link="link_3" group="claw" parent_group="arm"/>
     <!--DISABLE COLLISIONS: By default it is assumed that any link of the robot could potentially come into collision with any other link in the robot. This tag disables collision checking between a specified pair of links. -->
     <disable_collisions link1="alu" link2="base_link" reason="Default"/>
-    <disable_collisions link1="alu" link2="kinect_mount" reason="Never"/>
+    <disable_collisions link1="alu" link2="kinect_link" reason="Never"/>
     <disable_collisions link1="alu" link2="left_wheel" reason="Never"/>
     <disable_collisions link1="alu" link2="link_0" reason="Default"/>
     <disable_collisions link1="alu" link2="link_1" reason="Never"/>
     <disable_collisions link1="alu" link2="right_wheel" reason="Adjacent"/>
-    <disable_collisions link1="base_link" link2="kinect_mount" reason="Adjacent"/>
+    <disable_collisions link1="base_link" link2="kinect_link" reason="Adjacent"/>
     <disable_collisions link1="base_link" link2="left_wheel" reason="Adjacent"/>
     <disable_collisions link1="base_link" link2="link_0" reason="Adjacent"/>
     <disable_collisions link1="base_link" link2="link_1" reason="Never"/>
@@ -85,25 +85,25 @@
     <disable_collisions link1="claw_active" link2="claw_base" reason="Adjacent"/>
     <disable_collisions link1="claw_active" link2="claw_passive" reason="Never"/>
     <disable_collisions link1="claw_active" link2="door_gripper" reason="Never"/>
-    <disable_collisions link1="claw_active" link2="kinect_mount" reason="Never"/>
+    <disable_collisions link1="claw_active" link2="kinect_link" reason="Never"/>
     <disable_collisions link1="claw_active" link2="link_0" reason="Never"/>
     <disable_collisions link1="claw_active" link2="link_1" reason="Never"/>
     <disable_collisions link1="claw_active" link2="link_2" reason="Never"/>
     <disable_collisions link1="claw_active" link2="link_3" reason="Never"/>
     <disable_collisions link1="claw_base" link2="claw_passive" reason="Adjacent"/>
     <disable_collisions link1="claw_base" link2="door_gripper" reason="Never"/>
-    <disable_collisions link1="claw_base" link2="kinect_mount" reason="Never"/>
+    <disable_collisions link1="claw_base" link2="kinect_link" reason="Never"/>
     <disable_collisions link1="claw_base" link2="link_0" reason="Never"/>
     <disable_collisions link1="claw_base" link2="link_1" reason="Never"/>
     <disable_collisions link1="claw_base" link2="link_2" reason="Never"/>
     <disable_collisions link1="claw_base" link2="link_3" reason="Adjacent"/>
     <disable_collisions link1="claw_passive" link2="door_gripper" reason="Never"/>
-    <disable_collisions link1="claw_passive" link2="kinect_mount" reason="Never"/>
+    <disable_collisions link1="claw_passive" link2="kinect_link" reason="Never"/>
     <disable_collisions link1="claw_passive" link2="link_0" reason="Never"/>
     <disable_collisions link1="claw_passive" link2="link_1" reason="Never"/>
     <disable_collisions link1="claw_passive" link2="link_2" reason="Never"/>
     <disable_collisions link1="claw_passive" link2="link_3" reason="Never"/>
-    <disable_collisions link1="door_gripper" link2="kinect_mount" reason="Never"/>
+    <disable_collisions link1="door_gripper" link2="kinect_link" reason="Never"/>
     <disable_collisions link1="door_gripper" link2="left_wheel" reason="Never"/>
     <!--The real gripper is slightly smaller than its URDF mesh and cannot touch the arm links-->
     <disable_collisions link1="door_gripper" link2="link_0" reason="User"/>
@@ -111,12 +111,12 @@
     <disable_collisions link1="door_gripper" link2="link_2" reason="User"/>
     <disable_collisions link1="door_gripper" link2="link_3" reason="Adjacent"/>
     <disable_collisions link1="door_gripper" link2="right_wheel" reason="Never"/>
-    <disable_collisions link1="kinect_mount" link2="left_wheel" reason="Never"/>
-    <disable_collisions link1="kinect_mount" link2="link_0" reason="Never"/>
-    <disable_collisions link1="kinect_mount" link2="link_1" reason="Never"/>
-    <disable_collisions link1="kinect_mount" link2="link_2" reason="Never"/>
-    <disable_collisions link1="kinect_mount" link2="link_3" reason="Never"/>
-    <disable_collisions link1="kinect_mount" link2="right_wheel" reason="Never"/>
+    <disable_collisions link1="kinect_link" link2="left_wheel" reason="Never"/>
+    <disable_collisions link1="kinect_link" link2="link_0" reason="Never"/>
+    <disable_collisions link1="kinect_link" link2="link_1" reason="Never"/>
+    <disable_collisions link1="kinect_link" link2="link_2" reason="Never"/>
+    <disable_collisions link1="kinect_link" link2="link_3" reason="Never"/>
+    <disable_collisions link1="kinect_link" link2="right_wheel" reason="Never"/>
     <disable_collisions link1="left_wheel" link2="link_0" reason="Never"/>
     <disable_collisions link1="left_wheel" link2="link_1" reason="Never"/>
     <disable_collisions link1="left_wheel" link2="link_2" reason="Never"/>

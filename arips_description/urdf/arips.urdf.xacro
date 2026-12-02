@@ -16,6 +16,14 @@
     <xacro:include filename="$(find arips_description)/urdf/arips_onshape.urdf.xacro" />
     <xacro:include filename="$(find arips_description)/urdf/arips.ros2_control.xacro" />
 
+    <!-- Camera mounting frame, fixed to the kinect link -->
+    <link name="camera_base" />
+    <joint name="camera_base_joint" type="fixed">
+        <parent link="kinect_link" />
+        <child link="camera_base" />
+        <origin xyz="0.036 0.021 0.0315" rpy="0 0 0" />
+    </joint>
+
     <xacro:if value="$(arg use_ros2_control)">
         <xacro:ros2_control_arips serial_port="$(arg serial_port)" baud_rate="$(arg baud_rate)" arm_enabled="$(arg arm_enabled)" kinect_enabled="$(arg kinect_enabled)" enable_mock_mode="'$(arg enable_mock_mode)'" />
     </xacro:if>

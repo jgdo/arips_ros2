@@ -51,15 +51,6 @@ def generate_launch_description():
                         '--frame-id', 'arips_wheel_center', '--child-frame-id', 'base_link'],
             output='screen',
         ),
-        
-        Node(package='tf2_ros',
-            executable='static_transform_publisher',
-            name='static_tf_pub_kinect_mount_to_kinect_link',
-            arguments=['--x', '0.0', '--y', '-0.005', '--z', '0.03',
-                        '--roll', '0', '--pitch', '0', '--yaw', '0',
-                        '--frame-id', 'kinect_mount', '--child-frame-id', 'kinect_link'],
-            output='screen',
-        ),
 
         Node(package='arips_serial_bridge',
              executable='serial_node',
