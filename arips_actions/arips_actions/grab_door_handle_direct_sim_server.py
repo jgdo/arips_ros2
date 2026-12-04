@@ -310,7 +310,7 @@ class GrabDoorHandleDirectSimServer(Node):
             if elbow is not None and math.copysign(1.0, elbow) != elbow_sign:
                 error = (f'IK only found the mirrored elbow configuration ({self._elbow_joint} '
                          f'{elbow:.3f}, current {current[self._elbow_joint]:.3f})')
-                self.get_logger().warn(error + ', retrying')
+                self.get_logger().warning(error + ', retrying')
                 continue
             solution = candidate
             break

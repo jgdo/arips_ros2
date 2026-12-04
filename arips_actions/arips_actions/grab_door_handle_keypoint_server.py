@@ -85,15 +85,15 @@ class GrabDoorHandleKeypointServer(GrabDoorHandleDirectSimServer):
                 ('num_frames', 5),
                 ('keypoint_timeout_s', 5.0),
                 # Handle point (spindle axis, lever face) = handle_start + these offsets [m]
-                ('handle_offset_approach', 0.000),
-                ('handle_offset_lever', 0.012),
-                ('handle_offset_z', 0.01),
+                ('handle_offset_approach', -0.01),
+                ('handle_offset_lever', 0.018),
+                ('handle_offset_z', 0.04),
                 # Added to the approach yaw from the keypoints for a right lever (negated for
                 # a left lever) [deg]. Mean of the detector's depth mode (3.9) and fixed
                 # height mode (5.7).
-                ('yaw_offset_deg', 8),
+                ('yaw_offset_deg', 6),
                 # Plausible distance between the two keypoints [m]
-                ('min_lever_length', 0.05),
+                ('min_lever_length', 0.055),
                 ('max_lever_length', 0.16),
             ],
         )

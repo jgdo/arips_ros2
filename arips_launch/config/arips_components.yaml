@@ -23,6 +23,10 @@ components:
     package: arips_launch
     file: launch/kinect.launch.py
     dependencies: [base_power]
+  wrist_cam:
+    package: arips_launch
+    file: launch/wrist_cam.launch.py
+    dependencies: []
   localization:
     package: arips_launch
     file: launch/localization.launch.py

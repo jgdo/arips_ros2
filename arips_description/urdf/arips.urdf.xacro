@@ -21,7 +21,7 @@
     <joint name="camera_base_joint" type="fixed">
         <parent link="kinect_link" />
         <child link="camera_base" />
-        <origin xyz="0.036 0.021 0.0315" rpy="0 0 0" />
+        <origin xyz="0.016 0.021 0.0315" rpy="0 0 0" />
     </joint>
 
     <xacro:if value="$(arg use_ros2_control)">

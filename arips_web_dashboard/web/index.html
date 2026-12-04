@@ -96,26 +96,58 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
   font-family: monospace; font-size: 12px; white-space: pre-wrap;
   background: #1e1e1e; color: #d4d4d4;
 }
-#main { flex: 1; display: flex; align-items: center; justify-content: center; color: #888; }
+#main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #888;
+  padding-right: 68px;
+}
 #main-inner {
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px;
+}
+.camera-panel {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  background: #fafafa;
 }
-#main-image-area {
+.camera-image-area {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  padding: 4px;
 }
-#main-footer {
+.camera-footer {
   width: 100%;
   display: flex;
   justify-content: center;
   padding: 8px 0 12px;
+  flex: 0 0 auto;
+}
+.no-image {
+  color: #bbb;
 }
 #main img { max-width: 100%; max-height: 100%; object-fit: contain; }
 #bottom {
@@ -204,12 +236,23 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
   </div>
   <div id="main">
     <div id="main-inner">
-      <div id="main-image-area">
-      <div id="no-image" style="color:#bbb">Kinect image not available</div>
-      <img id="kinect-image" style="display:none"/>
+      <div class="camera-panel">
+        <div class="camera-image-area">
+          <div id="no-image" class="no-image">Kinect image not available</div>
+          <img id="kinect-image" style="display:none"/>
+        </div>
+        <div class="camera-footer">
+          <label style="color:#666;font-size:13px"><input type="checkbox" id="kinect-image-enable"> Show Kinect image</label>
+        </div>
       </div>
-      <div id="main-footer">
-        <label style="color:#666;font-size:13px"><input type="checkbox" id="kinect-image-enable" checked> Show Kinect image</label>
+      <div class="camera-panel">
+        <div class="camera-image-area">
+          <div id="no-wrist-image" class="no-image">Wrist cam image not available</div>
+          <img id="wrist-cam-image" style="display:none"/>
+        </div>
+        <div class="camera-footer">
+          <label style="color:#666;font-size:13px"><input type="checkbox" id="wrist-cam-image-enable"> Show Wrist cam image</label>
+        </div>
       </div>
     </div>
   </div>
@@ -858,46 +901,73 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
     });
   }
 
-  // ── Kinect RGB preview (compressed) ─────────────────────────
-  var kinectImgEl = document.getElementById('kinect-image');
-  var noImageEl = document.getElementById('no-image');
-  var kinectImgSub = new ROSLIB.Topic({
-    ros: ros,
-    name: '/kinect/rgb/image_raw/compressed',
-    messageType: 'sensor_msgs/msg/CompressedImage'
+  // ── Camera previews (compressed) ────────────────────────────
+  function setupCompressedImageStream(options) {
+    var imgEl = document.getElementById(options.imgId);
+    var noImgEl = document.getElementById(options.noImgId);
+    var checkboxEl = document.getElementById(options.checkboxId);
+    var topic = new ROSLIB.Topic({
+      ros: ros,
+      name: options.topicName,
+      messageType: 'sensor_msgs/msg/CompressedImage'
+    });
+    var subscribed = false;
+
+    function imageHandler(msg) {
+      try {
+        if (!msg || !msg.data) { return; }
+        var mime = (msg.format && msg.format.toLowerCase().indexOf('png') >= 0)
+          ? 'image/png'
+          : 'image/jpeg';
+        var url = 'data:' + mime + ';base64,' + msg.data;
+        if (imgEl) {
+          imgEl.src = url;
+          imgEl.style.display = '';
+        }
+        if (noImgEl) { noImgEl.style.display = 'none'; }
+      } catch (e) {
+        console.warn(options.label + ' image handler error', e);
+      }
+    }
+
+    function updateSubscription() {
+      if (!checkboxEl) { return; }
+      if (checkboxEl.checked) {
+        if (!subscribed) {
+          topic.subscribe(imageHandler);
+          subscribed = true;
+        }
+      } else {
+        if (subscribed) {
+          topic.unsubscribe(imageHandler);
+          subscribed = false;
+        }
+        if (imgEl) { imgEl.style.display = 'none'; }
+        if (noImgEl) { noImgEl.style.display = ''; }
+      }
+    }
+
+    if (checkboxEl) {
+      updateSubscription();
+      checkboxEl.addEventListener('change', updateSubscription);
+    }
+  }
+
+  setupCompressedImageStream({
+    label: 'kinect',
+    topicName: '/kinect/rgb/image_raw/compressed',
+    imgId: 'kinect-image',
+    noImgId: 'no-image',
+    checkboxId: 'kinect-image-enable'
   });
 
-  function kinectImageHandler(msg) {
-    try {
-      if (!msg || !msg.data) { return; }
-      var b64 = msg.data;
-      var url = 'data:image/jpeg;base64,' + b64;
-      if (kinectImgEl) {
-        kinectImgEl.src = url;
-        kinectImgEl.style.display = '';
-      }
-      if (noImageEl) { noImageEl.style.display = 'none'; }
-    } catch (e) {
-      console.warn('kinect image handler error', e);
-    }
-  }
-
-  // manage subscription based on checkbox
-  var kinectImageEnable = document.getElementById('kinect-image-enable');
-  if (kinectImageEnable && kinectImgSub) {
-    function updateImageSubscription() {
-      if (kinectImageEnable.checked) {
-        kinectImgSub.subscribe(kinectImageHandler);
-      } else {
-        kinectImgSub.unsubscribe(kinectImageHandler);
-        if (kinectImgEl) { kinectImgEl.style.display = 'none'; }
-        if (noImageEl) { noImageEl.style.display = ''; }
-      }
-    }
-    // enabled by default
-    updateImageSubscription();
-    kinectImageEnable.addEventListener('change', updateImageSubscription);
-  }
+  setupCompressedImageStream({
+    label: 'wrist cam',
+    topicName: '/wrist_cam/image_raw/compressed',
+    imgId: 'wrist-cam-image',
+    noImgId: 'no-wrist-image',
+    checkboxId: 'wrist-cam-image-enable'
+  });
 
 })();
 </script>
