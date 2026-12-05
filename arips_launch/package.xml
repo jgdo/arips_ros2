@@ -22,6 +22,7 @@
   <exec_depend>feetech_ros2_driver</exec_depend>
   <exec_depend>azure_kinect_ros_driver</exec_depend>
   <exec_depend>usb_cam</exec_depend>
+  <exec_depend>image_proc</exec_depend>
   <exec_depend>arips_maps</exec_depend>
   <exec_depend>arips_description</exec_depend>
   <exec_depend>arips_moveit_config</exec_depend>

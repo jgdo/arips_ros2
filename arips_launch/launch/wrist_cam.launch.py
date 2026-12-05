@@ -1,4 +1,4 @@
-"""Launch a usb_cam node for the Innomaker U20CAM-1080p USB camera.
+"""Launch the Innomaker U20CAM-1080p USB camera and rectify its images.
 
 The device is addressed through its stable /dev/v4l/by-id symlink, so it does
 not depend on the /dev/videoN enumeration order.
@@ -18,9 +18,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('video_device', default_value=DEFAULT_DEVICE,
                               description='V4L2 device of the camera'),
-        DeclareLaunchArgument('image_width', default_value='1280',
+        DeclareLaunchArgument('image_width', default_value='640',
                               description='Image width in pixels'),
-        DeclareLaunchArgument('image_height', default_value='720',
+        DeclareLaunchArgument('image_height', default_value='480',
                               description='Image height in pixels'),
         DeclareLaunchArgument('framerate', default_value='30.0',
                               description='Camera framerate in FPS'),
@@ -46,5 +46,14 @@ def generate_launch_description():
                 'camera_name': 'wrist_cam',
                 'io_method': 'mmap',
             }],
+        ),
+        Node(
+            package='image_proc',
+            executable='rectify_node',
+            namespace='wrist_cam',
+            output='screen',
+            remappings=[
+                ('image', 'image_raw'),
+            ],
         ),
     ])

@@ -8,8 +8,11 @@ Panels:
         - /Status1
         - /TF1
         - /TF1/Frames1
-      Splitter Ratio: 0.5
-    Tree Height: 652
+        - /Camera1
+        - /Camera1/Visibility1
+        - /Camera1/Topic1
+      Splitter Ratio: 0.6332518458366394
+    Tree Height: 262
   - Class: rviz_common/Views
     Expanded:
       - /Current View1
@@ -64,12 +67,31 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        door_gripper_urdf:
+        camera_base:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        claw_active:
           Alpha: 1
           Show Axes: false
           Show Trail: false
           Value: true
-        kinect:
+        claw_base:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        claw_passive:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        door_gripper:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        kinect_link:
           Alpha: 1
           Show Axes: false
           Show Trail: false
@@ -79,22 +101,22 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        link_0_urdf:
+        link_0:
           Alpha: 1
           Show Axes: false
           Show Trail: false
           Value: true
-        link_1_urdf:
+        link_1:
           Alpha: 1
           Show Axes: false
           Show Trail: false
           Value: true
-        link_2_urdf:
+        link_2:
           Alpha: 1
           Show Axes: false
           Show Trail: false
           Value: true
-        link_3_urdf:
+        link_3:
           Alpha: 1
           Show Axes: false
           Show Trail: false
@@ -104,6 +126,14 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
+        wrist_cam_base:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        wrist_cam_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
       Mass Properties:
         Inertia: false
         Mass: false
@@ -120,24 +150,36 @@ Visualization Manager:
       Frames:
         All Enabled: false
         alu:
-          Value: true
+          Value: false
         base_link:
-          Value: true
-        door_gripper_urdf:
-          Value: true
-        kinect:
-          Value: true
+          Value: false
+        camera_base:
+          Value: false
+        claw_active:
+          Value: false
+        claw_base:
+          Value: false
+        claw_passive:
+          Value: false
+        door_gripper:
+          Value: false
+        kinect_link:
+          Value: false
         left_wheel:
-          Value: true
-        link_0_urdf:
-          Value: true
-        link_1_urdf:
-          Value: true
-        link_2_urdf:
-          Value: true
-        link_3_urdf:
+          Value: false
+        link_0:
+          Value: false
+        link_1:
+          Value: false
+        link_2:
+          Value: false
+        link_3:
           Value: true
         right_wheel:
+          Value: false
+        wrist_cam_base:
+          Value: false
+        wrist_cam_link:
           Value: true
       Marker Scale: 0.4000000059604645
       Name: TF
@@ -146,20 +188,68 @@ Visualization Manager:
       Show Names: true
       Tree:
         base_link:
-          kinect:
-            {}
           left_wheel:
             right_wheel:
               alu:
-                {}
-          link_0_urdf:
-            link_1_urdf:
-              link_2_urdf:
-                link_3_urdf:
-                  door_gripper_urdf:
+                kinect_link:
+                  camera_base:
                     {}
+          link_0:
+            link_1:
+              link_2:
+                link_3:
+                  claw_base:
+                    claw_active:
+                      {}
+                    claw_passive:
+                      {}
+                  door_gripper:
+                    {}
+                  wrist_cam_base:
+                    wrist_cam_link:
+                      {}
       Update Interval: 0
       Value: true
+    - Class: rviz_default_plugins/Camera
+      Enabled: true
+      Far Plane Distance: 100
+      Image Rendering: background and overlay
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: Camera
+      Normalize Range: true
+      Overlay Alpha: 0.5
+      Topic:
+        Depth: 1
+        Durability Policy: System Default
+        History Policy: Keep Last
+        Reliability Policy: System Default
+        Transport Override: ""
+        Value: /wrist_cam/image_rect/compressed
+      Value: true
+      Visibility:
+        Grid: true
+        Image: true
+        RobotModel: true
+        TF: true
+        Value: true
+      Zoom Factor: 1
+    - Class: rviz_default_plugins/Image
+      Enabled: false
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: Image
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Transport Override: ""
+        Value: /image_rect/theora
+      Value: false
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -175,35 +265,39 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 2.121717929840088
+      Distance: 0.830172598361969
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 0.15247195959091187
-        Y: -0.15702399611473083
-        Z: 0.45189428329467773
+        X: 0.1306750625371933
+        Y: -0.18326111137866974
+        Z: 0.17573313415050507
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.6453983783721924
+      Pitch: 0.09539885073900223
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 1.195399284362793
+      Yaw: 5.5735697746276855
     Saved: ~
 Window Geometry:
+  Camera:
+    collapsed: false
   Displays:
     collapsed: false
-  Height: 1372
+  Height: 1132
   Hide Left Dock: false
   Hide Right Dock: false
-  QMainWindow State: 000000ff00000000fd00000001000000000000019b00000508fc0200000002fb000000100044006900730070006c006100790073010000003a0000030c000000c600fffffffb0000000a00560069006500770073010000034c000001f60000009e00ffffff0000085f0000050800000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  Image:
+    collapsed: false
+  QMainWindow State: 000000ff00000000fd0000000100000000000002c900000418fc0200000005fb000000100044006900730070006c006100790073010000003a00000186000000c600fffffffb0000000a0056006900650077007301000001c60000009e0000009e00fffffffb0000000c00430061006d0065007200610000000341000001230000000000000000fb0000000a0049006d006100670065000000046a000000d80000001600fffffffb0000000c00430061006d006500720061010000026a000001e80000001600ffffff000004b10000041800000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Views:
     collapsed: false
-  Width: 2560
-  X: 1920
-  Y: 276
+  Width: 1920
+  X: 0
+  Y: 243
