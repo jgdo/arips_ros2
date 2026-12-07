@@ -37,6 +37,13 @@
         <origin xyz="0 0 0.01" rpy="0 0 0" />
     </joint>
 
+    <link name="tool0" />
+    <joint name="tool0_joint" type="fixed">
+        <parent link="link_3" />
+        <child link="tool0" />
+        <origin xyz="0 0 -0.3" rpy="0 3.1415926 0" />
+    </joint>
+
     <xacro:if value="$(arg use_ros2_control)">
         <xacro:ros2_control_arips serial_port="$(arg serial_port)" baud_rate="$(arg baud_rate)" arm_enabled="$(arg arm_enabled)" kinect_enabled="$(arg kinect_enabled)" enable_mock_mode="'$(arg enable_mock_mode)'" />
     </xacro:if>

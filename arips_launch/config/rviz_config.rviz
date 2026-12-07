@@ -25,6 +25,9 @@ Panels:
         - /MarkerArray3/Namespaces1
         - /Image1
         - /Filtered Scan1/Topic1
+        - /Wrist Stereo Points1
+        - /Pose1
+        - /Pose1/Topic1
       Splitter Ratio: 0.4874371886253357
     Tree Height: 509
   - Class: rviz_common/Selection
@@ -45,7 +48,7 @@ Panels:
     Experimental: false
     Name: Time
     SyncMode: 0
-    SyncSource: DepthCloud
+    SyncSource: ""
   - Class: nav2_rviz_plugins/Navigation 2
     Name: Navigation 2
 Visualization Manager:
@@ -206,6 +209,18 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
+        tool0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        wrist_cam_base:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        wrist_cam_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
       Mass Properties:
         Inertia: false
         Mass: false
@@ -496,6 +511,7 @@ Visualization Manager:
         Value: /kinect/rgb/image_raw/compressed
       Value: false
       Visibility:
+        "": true
         Camera: true
         Corrected Map: false
         DepthCloud: true
@@ -526,6 +542,7 @@ Visualization Manager:
         Topo path: false
         Trajectories: false
         Value: true
+        Wrist Stereo Points: true
         pregrasp pose: true
       Zoom Factor: 1
     - Class: rviz_default_plugins/InteractiveMarkers
@@ -653,6 +670,7 @@ Visualization Manager:
         Value: /kinect/rgb/image_raw/compressed
       Value: false
       Visibility:
+        "": true
         Camera: true
         Corrected Map: true
         DepthCloud: true
@@ -683,6 +701,7 @@ Visualization Manager:
         Topo path: true
         Trajectories: true
         Value: true
+        Wrist Stereo Points: true
         pregrasp pose: true
       Zoom Factor: 1
     - Acceleration_Scaling_Factor: 0.1
@@ -785,6 +804,18 @@ Visualization Manager:
             Show Axes: false
             Show Trail: false
             Value: true
+          tool0:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+          wrist_cam_base:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+          wrist_cam_link:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
         Loop Animation: false
         Robot Alpha: 0.5
         Robot Color: 150; 50; 150
@@ -900,6 +931,18 @@ Visualization Manager:
             Show Axes: false
             Show Trail: false
             Value: true
+          tool0:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+          wrist_cam_base:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
+          wrist_cam_link:
+            Alpha: 1
+            Show Axes: false
+            Show Trail: false
         Robot Alpha: 1
         Show Robot Collision: false
         Show Robot Visual: true
@@ -961,10 +1004,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Door Handle Keypoints
-      Namespaces:
-        Value: true
-        door_handle_sonnet/handle_end: true
-        door_handle_sonnet/handle_start: true
+      Namespaces: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -1026,10 +1066,64 @@ Visualization Manager:
       Use Fixed Frame: true
       Use rainbow: true
       Value: true
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 0.9543101191520691
+        Min Value: -0.11344718933105469
+        Value: true
+      Axis: Z
+      Channel Name: x
+      Class: rviz_default_plugins/PointCloud2
+      Color: 255; 255; 255
+      Color Transformer: RGB8
+      Decay Time: 0
+      Enabled: true
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Max Intensity: 0.7465754747390747
+      Min Color: 0; 0; 0
+      Min Intensity: -0.8718647360801697
+      Name: Wrist Stereo Points
+      Position Transformer: XYZ
+      Selectable: true
+      Size (Pixels): 3
+      Size (m): 0.0003000000142492354
+      Style: Flat Squares
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /stereo/points
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
+    - Alpha: 1
+      Axes Length: 1
+      Axes Radius: 0.10000000149011612
+      Class: rviz_default_plugins/Pose
+      Color: 255; 25; 0
+      Enabled: true
+      Head Length: 0.30000001192092896
+      Head Radius: 0.10000000149011612
+      Name: Pose
+      Shaft Length: 1
+      Shaft Radius: 0.05000000074505806
+      Shape: Axes
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /grab_door_handle_keypoint_server/pre_grab_pose
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 90; 90; 90
-    Fixed Frame: map
+    Fixed Frame: base_link
     Frame Rate: 30
   Name: root
   Tools:
@@ -1109,6 +1203,8 @@ Visualization Manager:
     - Class: arips_semantic_map_rviz/AddDoorTool
     - Class: arips_semantic_map_rviz/AddDoorTool
     - Class: arips_semantic_map_rviz/AddDoorTool
+    - Class: arips_semantic_map_rviz/AddDoorTool
+    - Class: arips_semantic_map_rviz/AddDoorTool
   Transformation:
     Current:
       Class: rviz_default_plugins/TF
@@ -1116,25 +1212,25 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/XYOrbit
-      Distance: 7.547020435333252
+      Distance: 4.278534412384033
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: -1.4774601459503174
-        Y: 0.13757777214050293
-        Z: 2.4884939193725586e-06
+        X: 0.4099665880203247
+        Y: -0.2437821924686432
+        Z: 2.9653310775756836e-06
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.0397968292236328
+      Pitch: 0.17479753494262695
       Target Frame: <Fixed Frame>
       Value: XYOrbit (rviz_default_plugins)
-      Yaw: 3.6542391777038574
+      Yaw: 4.5292558670043945
     Saved: ~
 Window Geometry:
   Camera:
@@ -1152,7 +1248,7 @@ Window Geometry:
     collapsed: false
   Navigation 2:
     collapsed: false
-  QMainWindow State: 000000ff00000000fd0000000400000000000001d5000003ebfc020000000ffb0000001200530065006c0065006300740069006f006e00000001e10000009b0000005c00fffffffb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb0000000a0049006d00610067006500000000ac000003eb0000001600fffffffb0000000c00430061006d00650072006100000000b0000003e60000000000000000fb0000000c00430061006d0065007200610200000b360000011700000502000003e2fb0000000a0049006d00610067006500000000af000003e80000000000000000fb0000000a0049006d00610067006501000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000001600fffffffb000000280020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000000000000000fb00000044004d006f00740069006f006e0050006c0061006e006e0069006e00670020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000001600000016000000010000010f000003e8fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000004b00000006cfc0100000001fc00000000000004b00000000000fffffffaffffffff0200000002fb00000018004e0061007600690067006100740069006f006e002000320000000000ffffffff0000026900fffffffb0000002600530065006d0061006e0074006900630020004d0061007000200045006400690074006f007202000011610000003f000004b00000006e00000003000004b000000285fc0100000003fb000000100044006900730070006c0061007900730100000000000002570000015600fffffffc0000025d000002530000025200fffffffa000000020200000006fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000001c004d006f00740069006f006e0050006c0061006e006e0069006e00670100000000ffffffff0000016200fffffffb0000000a005600690065007700730100000000ffffffff0000009e00fffffffb0000000a005600690065007700730100000000ffffffff0000000000000000fb0000000800540069006d0065010000065a000000c70000003600fffffffb0000000800540069006d00650100000000000004500000000000000000000004b00000045d00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd0000000400000000000001d5000003ebfc020000000ffb0000001200530065006c0065006300740069006f006e00000001e10000009b0000005c00fffffffb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb0000000a0049006d00610067006500000000ac000003eb0000001600fffffffb0000000c00430061006d00650072006100000000b0000003e60000000000000000fb0000000c00430061006d0065007200610200000b360000011700000502000003e2fb0000000a0049006d00610067006500000000af000003e80000000000000000fb0000000a0049006d00610067006501000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000001600fffffffb000000280020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000000000000000fb00000044004d006f00740069006f006e0050006c0061006e006e0069006e00670020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000001600000016000000010000010f000003e8fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000004b00000006cfc0100000001fc00000000000004b00000000000fffffffaffffffff0200000002fb00000018004e0061007600690067006100740069006f006e002000320000000000ffffffff0000026900fffffffb0000002600530065006d0061006e0074006900630020004d0061007000200045006400690074006f00720200000cd000000084000004b00000006e00000003000004b000000285fc0100000003fb000000100044006900730070006c0061007900730100000000000002570000015600fffffffc0000025d000002530000025200fffffffa000000020200000006fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000001c004d006f00740069006f006e0050006c0061006e006e0069006e00670100000000ffffffff0000016200fffffffb0000000a005600690065007700730100000000ffffffff0000009e00fffffffb0000000a005600690065007700730100000000ffffffff0000000000000000fb0000000800540069006d0065010000065a000000c70000003600fffffffb0000000800540069006d00650100000000000004500000000000000000000004b00000045d00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Selection:
     collapsed: false
   Semantic Map Editor:
