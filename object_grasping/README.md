@@ -49,7 +49,7 @@ camera, `move_group`, TF and `xyz_stereo` (`stereo_cloud`) are running.
 ros2 run object_grasping detection_node
 
 # 2. Cross-view correspondence service (/match_correspondence)
-ros2 run object_grasping correspondence_node --ros-args -p ccmp_ttt_iters:=6
+ros2 run object_grasping correspondence_node
 
 # 3. Main UI and grasping pipeline
 ros2 run object_grasping grasp_ui --ros-args -p pregrasp_offset:=0.1
@@ -106,7 +106,9 @@ measured position. The button does not stop motions started by other nodes.
 - `detection_node`: `service_name` (`detect_object`), `sam3_model`,
   `sam3_threshold` (`0.4`), `sam3_mask_threshold` (`0.5`), `device` (`cuda`).
 - `correspondence_node`: `service_name` (`match_correspondence`), `ccmp_path`,
-  `ccmp_ttt_iters` (`0`), `ccmp_mask_threshold` (`0.5`), `device` (`cuda`).
+  `ccmp_ttt_iters` (`0`; test-time training, about 0.3 s per iteration on an
+  RTX 3090 — 6 iterations take about 2 s per match, versus about 0.1 s
+  without), `ccmp_mask_threshold` (`0.5`), `device` (`cuda`).
 - `grasp_ui`: `detect_object_service` (`/detect_object`),
   `match_correspondence_service` (`/match_correspondence`), `grasp_model`
   (  `shape_contours`; also `shape_image_size`, `shape_max_opening`,

@@ -40,6 +40,12 @@ class CorrespondenceNode(Node):
             ttt_lr = float(self.get_parameter('ccmp_ttt_lr').value)
             self.get_logger().info(
                 f'Loading CCMP from "{ccmp_path}" on {device} (ttt_iters={ttt_iters}) ...')
+            if ttt_iters > 0:
+                self.get_logger().warn(
+                    f'ccmp_ttt_iters={ttt_iters}: test-time training runs two forward '
+                    'passes and a backward pass per iteration (about 0.3 s each on an '
+                    'RTX 3090), so one match takes seconds instead of about 0.1 s. '
+                    'Leave it at 0 unless that accuracy trade-off is wanted.')
             from object_grasping.correspondence import CcmpMatcher
             self._matcher = CcmpMatcher(
                 ccmp_path=ccmp_path,
