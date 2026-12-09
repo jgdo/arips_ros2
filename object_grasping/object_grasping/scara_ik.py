@@ -90,6 +90,9 @@ class StereoPlan:
     first_xyz: np.ndarray
     first_joints: dict
     second_joints: dict
+    second_xyz: object = None  # effective pre-grasp xyz actually used
+    height_lowered: bool = False  # second_xyz is lower than the requested pre-grasp
+    requested_second_xyz: object = None  # pre-grasp xyz originally requested
 
 
 def select_stereo_plan(first_candidates, second_branches, start_sign):
@@ -294,6 +297,26 @@ class ScaraKinematics:
             @ t4
         )
         return pose[:3, 3].copy(), pose[:3, :3].copy()
+
+    @property
+    def slider_limits(self):
+        return self.limits[self.slider_joint]
+
+    def required_slider(self, xyz, rotation, orientation_tol=1e-2):
+        """Raw (unclamped) slider joint value a tool pose needs, or None.
+
+        For this vertical SCARA the tool height only moves the prismatic
+        slider; x, y and yaw do not affect it. Returns None if the tool
+        orientation cannot be achieved at all.
+        """
+        target = np.eye(4, dtype=np.float64)
+        target[:3, :3] = np.asarray(rotation, dtype=np.float64)
+        target[:3, 3] = np.asarray(xyz, dtype=np.float64)
+        t_j4 = target @ self._t4_inv
+        r_delta = t_j4[:3, :3] @ self._r_j4_zero.T
+        if abs(r_delta[2, 2] - 1.0) > orientation_tol:
+            return None
+        return float((t_j4[2, 3] - self._z_j4_zero) / self._u_s_z)
 
     def solve_all(self, xyz, rotation, orientation_tol=1e-2):
         """Return {elbow_sign: {joint: value}} for all joint-limit-valid elbow branches.

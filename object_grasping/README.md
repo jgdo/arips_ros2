@@ -57,18 +57,36 @@ ros2 run object_grasping grasp_ui --ros-args -p pregrasp_offset:=0.1
 
 ## UI workflow
 
-1. Click **Reset arm** if the arm obstructs the Kinect view. Both camera feeds
-   return to live view when the reset completes.
+1. Click **Reset arm** if the arm obstructs the Kinect view. It first
+   releases (opens) the claw, then moves the arm to the reset pose. Both
+   camera feeds return to live view when the reset completes.
 2. Optionally drag a crop rectangle on the Kinect image (helps for small
    objects), enter an object prompt (e.g. `tape`), and click **Detect**. If
    multiple instances are returned, click another mask to select it.
 3. Click **Move to pre-grasp** to capture the two `xyz_stereo` wrist views,
    match the object in the wrist image via `/match_correspondence`, predict a
-   2D grasp rectangle and compute the 3D `/object_grasping/pick_pose`.
+   grasp and compute the 3D `/object_grasping/pick_pose`. If the requested
+   pre-grasp pose is unreachable only because of its height (the
+   `joint_slider` limit), it is lowered as little as possible, at most down
+   to 5 cm above the object (`pregrasp_min_offset`); the UI then warns that
+   the pre-grasp was lowered for this reason.
 4. Optionally switch the **Grasp model** dropdown to recompute the grasp and
-   pick pose on the frozen wrist image without moving the arm.
+   pick pose on the frozen wrist image without moving the arm. The default
+   **Shape contours (tool0)** model renders the mask-filtered stereo cloud as
+   a top-down shape image in the `tool0` frame (right panel, with contours,
+   candidates and the selected grasp inpainted). The **Contour eps** (default
+   0.02), **Pixel threshold** (default 170; shape pixels below it are ignored
+   for the contour), **Centre cost/mm** (default 1.0 score point per mm from
+   the shape's mass centre; 0 ignores that distance), and **Joint cost/deg**
+   (default 0.25 score points per degree of summed revolute-joint movement)
+   controls recompute the grasp in place and republish the updated
+   `/object_grasping/pick_pose` without moving the arm.
 5. Click **Pick** to open the claw, descend, grasp and lift, or **Release** to
-   open the claw. Click **Live view** to unfreeze the camera feeds.
+   open the claw. As with the pre-grasp, if the pose above the pick pose is
+   unreachable only because of its height (`joint_slider` limit), it is
+   lowered as little as possible (never below the pick pose itself) and the
+   lowering is reported in the status line. Click **Live view** to unfreeze
+   the camera feeds.
 
 For a one-button pick, set the prompt and optional crop, then click
 **Detect and pick**. It uses the latest Kinect image and the top detection,
@@ -91,7 +109,13 @@ measured position. The button does not stop motions started by other nodes.
   `ccmp_ttt_iters` (`0`), `ccmp_mask_threshold` (`0.5`), `device` (`cuda`).
 - `grasp_ui`: `detect_object_service` (`/detect_object`),
   `match_correspondence_service` (`/match_correspondence`), `grasp_model`
-  (`grconvnet_cornell`), `pregrasp_offset` (`0.10`), `pregrasp_yaw`,
+  (  `shape_contours`; also `shape_image_size`, `shape_max_opening`,
+  `shape_contour_epsilon` (`0.02`), `shape_pixel_threshold` (`170`),
+  `shape_close_iterations` (`2`; 3x3 morphological closings of the contour
+  mask, closing sparse-cloud gaps on small objects, `0` disables),
+  `shape_center_weight` (`1.0`), `shape_joint_weight` (`0.25`)),
+  `pregrasp_offset` (`0.10`),
+  `pregrasp_min_offset` (`0.05`), `pregrasp_yaw`,
   `stereo_offset`, `claw_open`, `claw_closed`, and camera/MoveIt topic names.
 
 ## Tests

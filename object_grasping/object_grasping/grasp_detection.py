@@ -25,6 +25,7 @@ GRCONVNET_INPUT = 224
 # Value of the grasp_model parameter -> display name. grconvnet_<dataset> loads
 # <grconvnet_dir>/model_<dataset>.
 GRASP_MODELS = {
+    'shape_contours': 'Shape contours (tool0)',
     'grconvnet_grasp_anything': 'GR-ConvNet (Grasp-Anything)',
     'grconvnet_jacquard': 'GR-ConvNet (Jacquard)',
     'grconvnet_cornell': 'GR-ConvNet (Cornell)',

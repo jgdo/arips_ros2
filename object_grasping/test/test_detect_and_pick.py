@@ -83,3 +83,27 @@ def test_detect_and_pick_runs_only_until_first_failure(failure, expected_error):
     assert steps.mock_calls == expected_calls
     assert pipeline.wrist is None
     assert pipeline.pick_pose is None
+
+
+def test_reset_arm_releases_claw_before_moving():
+    node = Mock()
+    node.p.return_value = 0.4  # claw_open
+    node.set_claw.return_value = 0.4
+    pipeline = GraspPipeline(node)
+    pipeline.reset_arm()
+    # The claw must be opened (released) strictly before the arm moves.
+    names = [entry[0] for entry in node.mock_calls]
+    assert names.index('set_claw') < names.index('move_reset')
+    node.set_claw.assert_called_once_with(0.4, stop=None)
+    node.move_reset.assert_called_once_with(stop=None)
+
+
+def test_reset_arm_does_not_move_when_release_is_stopped():
+    node = Mock()
+    node.p.return_value = 0.4
+    pipeline = GraspPipeline(node)
+    stop = StopToken()
+    stop.request()
+    with pytest.raises(StopRequested):
+        pipeline.reset_arm(stop=stop)
+    node.move_reset.assert_not_called()

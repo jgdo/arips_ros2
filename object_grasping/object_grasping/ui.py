@@ -8,7 +8,8 @@ import numpy as np
 from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen
 from PyQt6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QVBoxLayout, QWidget)
+    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton,
+    QSpinBox, QVBoxLayout, QWidget)
 
 from object_grasping.grasp_detection import GRASP_MODELS
 from object_grasping.ros_interface import StopRequested, StopToken
@@ -49,6 +50,49 @@ def draw_grasp(image, grasp):
         cv2.line(out, tuple(corners[i]), tuple(corners[(i + 1) % 4]), color, 2, cv2.LINE_AA)
     center = tuple(int(round(v)) for v in grasp.center)
     cv2.circle(out, center, 4, (255, 0, 0), -1, cv2.LINE_AA)
+    return out
+
+
+def draw_shape_result(shape_result):
+    """Render a ShapeGraspResult as RGB: shape image with contours and candidates drawn.
+
+    Pixels inside the (morphologically closed) contour mask that received no
+    stereo point are filled by inpainting the neighbouring heights, so a
+    sparse cloud on a small object displays as a solid silhouette instead of
+    a grid of empty lines. This only affects the display: the shape image,
+    the cloud and all grasp geometry keep using the real points. Outer
+    contours are green, inner contours (holes) orange, all candidates grey,
+    and the selected candidate like contour_line_example.png: source segment red,
+    virtual line green, centre yellow.
+    """
+    shape = shape_result.shape
+    gray = np.asarray(shape.image)
+    contour_mask = getattr(shape_result, 'contour_mask', None)
+    if contour_mask is not None:
+        missing = np.asarray(contour_mask, dtype=bool) & ~np.asarray(shape.mask, dtype=bool)
+        if missing.any():
+            gray = cv2.inpaint(gray, missing.astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA)
+    out = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+    for polygon in shape_result.polygons:
+        points = np.round(polygon.points).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(out, [points], True, (0, 255, 0) if polygon.is_outer else (255, 140, 0), 1,
+                      cv2.LINE_AA)
+    for candidate in shape_result.candidates:
+        ends = np.round(candidate.virtual_px).astype(int)
+        cv2.line(out, tuple(ends[0]), tuple(ends[1]), (120, 120, 120), 1, cv2.LINE_AA)
+        centre = tuple(int(round(v)) for v in candidate.center_px)
+        cv2.circle(out, centre, 2, (120, 120, 120), -1, cv2.LINE_AA)
+    if shape_result.mass_center_px is not None:
+        centre = tuple(int(round(v)) for v in shape_result.mass_center_px)
+        cv2.drawMarker(out, centre, (0, 200, 255), cv2.MARKER_CROSS, 8, 1, cv2.LINE_AA)
+    selected = shape_result.selected
+    if selected is not None:
+        source = np.round(selected.source_px).astype(int)
+        ends = np.round(selected.virtual_px).astype(int)
+        cv2.line(out, tuple(source[0]), tuple(source[1]), (255, 0, 0), 2, cv2.LINE_AA)
+        cv2.line(out, tuple(ends[0]), tuple(ends[1]), (0, 255, 0), 2, cv2.LINE_AA)
+        centre = tuple(int(round(v)) for v in selected.center_px)
+        cv2.circle(out, centre, 4, (255, 255, 0), -1, cv2.LINE_AA)
     return out
 
 
@@ -220,6 +264,8 @@ class MainWindow(QMainWindow):
         self.kinect_view.text = 'Waiting for Kinect image ...'
         self.wrist_view = ImageView(selectable=False)
         self.wrist_view.text = 'Waiting for wrist image ...'
+        self.shape_view = ImageView(selectable=False)
+        self.shape_view.text = 'No shape image yet'
         self.prompt = QLineEdit()
         self.prompt.setPlaceholderText('Object prompt, e.g. "orange cube"')
         self.detect_button = QPushButton('Detect')
@@ -242,12 +288,56 @@ class MainWindow(QMainWindow):
             self.grasp_model.addItem(label, name)
         self.grasp_model.setCurrentIndex(max(0, self.grasp_model.findData(pipeline.grasp_model)))
         self.grasp_model.setToolTip('Grasp detection model for the wrist image')
+        self.contour_epsilon = QDoubleSpinBox()
+        self.contour_epsilon.setRange(0.001, 0.05)
+        self.contour_epsilon.setSingleStep(0.001)
+        self.contour_epsilon.setDecimals(3)
+        try:
+            epsilon = float(getattr(pipeline, 'shape_contour_epsilon', 0.02))
+        except (TypeError, ValueError):
+            epsilon = 0.02
+        self.contour_epsilon.setValue(min(0.05, max(0.001, epsilon)))
+        self.contour_epsilon.setToolTip(
+            'Shape contour precision: approxPolyDP epsilon as a fraction of the contour '
+            'perimeter (larger = coarser polygon)')
+        self.pixel_threshold = QSpinBox()
+        self.pixel_threshold.setRange(0, 255)
+        self.pixel_threshold.setSingleStep(5)
+        try:
+            threshold = int(getattr(pipeline, 'shape_pixel_threshold', 170))
+        except (TypeError, ValueError):
+            threshold = 170
+        self.pixel_threshold.setValue(min(255, max(0, threshold)))
+        self.pixel_threshold.setToolTip(
+            'Shape-image pixel threshold: pixels with a value below this are ignored '
+            'when extracting the contour')
+        self.center_weight = QDoubleSpinBox()
+        self.center_weight.setRange(0.0, 100.0)
+        self.center_weight.setSingleStep(0.1)
+        self.center_weight.setDecimals(2)
+        self.center_weight.setKeyboardTracking(False)
+        self.center_weight.setValue(getattr(pipeline, 'shape_center_weight', 1.0))
+        self.center_weight.setToolTip(
+            'Score points per millimetre from the shape mass centre (0 ignores distance)')
+        self.joint_weight = QDoubleSpinBox()
+        self.joint_weight.setRange(0.0, 5.0)
+        self.joint_weight.setSingleStep(0.05)
+        self.joint_weight.setDecimals(2)
+        try:
+            joint_weight = float(getattr(pipeline, 'shape_joint_weight', 0.25))
+        except (TypeError, ValueError):
+            joint_weight = 0.25
+        self.joint_weight.setValue(min(5.0, max(0.0, joint_weight)))
+        self.joint_weight.setToolTip(
+            'Joint movement cost: score points per degree of summed revolute-joint '
+            'movement from the current arm position to a grasp candidate')
         self.status = QLabel('Loading grasp model ...')
         self.status.setWordWrap(True)
 
         views = QHBoxLayout()
         views.addWidget(self.kinect_view, 3)
         views.addWidget(self.wrist_view, 2)
+        views.addWidget(self.shape_view, 2)
         controls = QHBoxLayout()
         controls.addWidget(QLabel('Prompt:'))
         controls.addWidget(self.prompt, 1)
@@ -258,14 +348,25 @@ class MainWindow(QMainWindow):
             controls.addWidget(button)
         controls.addWidget(QLabel('Grasp model:'))
         controls.addWidget(self.grasp_model)
+        shape_controls = QHBoxLayout()
+        shape_controls.addWidget(QLabel('Contour eps:'))
+        shape_controls.addWidget(self.contour_epsilon)
+        shape_controls.addWidget(QLabel('Pixel threshold:'))
+        shape_controls.addWidget(self.pixel_threshold)
+        shape_controls.addWidget(QLabel('Centre cost/mm:'))
+        shape_controls.addWidget(self.center_weight)
+        shape_controls.addWidget(QLabel('Joint cost/deg:'))
+        shape_controls.addWidget(self.joint_weight)
+        shape_controls.addStretch(1)
         layout = QVBoxLayout()
         layout.addLayout(views, 1)
         layout.addLayout(controls)
+        layout.addLayout(shape_controls)
         layout.addWidget(self.status)
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
-        self.resize(1500, 650)
+        self.resize(1700, 650)
 
         self.worker = Worker()
         self.worker.progress.connect(self._on_progress)
@@ -284,6 +385,10 @@ class MainWindow(QMainWindow):
         self.stop_button.clicked.connect(self._stop)
         self.live_button.clicked.connect(self._live)
         self.grasp_model.currentIndexChanged.connect(self._on_grasp_model)
+        self.contour_epsilon.valueChanged.connect(self._on_contour_epsilon)
+        self.pixel_threshold.valueChanged.connect(self._on_pixel_threshold)
+        self.center_weight.valueChanged.connect(self._on_center_weight)
+        self.joint_weight.valueChanged.connect(self._on_joint_weight)
         self.kinect_view.crop_selected.connect(self._on_crop)
         self.kinect_view.clicked.connect(self._on_click)
 
@@ -418,6 +523,46 @@ class MainWindow(QMainWindow):
             self.stop_button.setEnabled(False)
             self.status.setText('Stopping ...')
 
+    def _clear_shape_view(self, text='Shape detection not selected'):
+        self.shape_view._image = None
+        self.shape_view._qimage = None
+        self.shape_view.text = text
+        self.shape_view.update()
+
+    def _on_shape_tuning(self, widget, attribute, value):
+        """Store a shape tuning value and recompute (and republish) the grasp in place."""
+        if self.worker.busy:
+            widget.blockSignals(True)
+            try:
+                widget.setValue(getattr(self.pipeline, attribute, value))
+            except Exception:
+                pass
+            widget.blockSignals(False)
+            self._on_progress('Busy, please wait ...')
+            return
+        try:
+            setattr(self.pipeline, attribute, type(value)(value))
+        except Exception:
+            pass
+        is_shape = getattr(self.pipeline, 'grasp_model', None) == 'shape_contours'
+        if is_shape and self.wrist_frozen and getattr(self.pipeline, 'wrist', None) is not None:
+            # detect_grasp recomputes the pick pose and publishes it on
+            # /object_grasping/pick_pose, without any arm motion.
+            self.pick_button.setEnabled(False)
+            self.worker.run('grasp', self.pipeline.detect_grasp)
+
+    def _on_contour_epsilon(self, value):
+        self._on_shape_tuning(self.contour_epsilon, 'shape_contour_epsilon', float(value))
+
+    def _on_pixel_threshold(self, value):
+        self._on_shape_tuning(self.pixel_threshold, 'shape_pixel_threshold', int(value))
+
+    def _on_center_weight(self, value):
+        self._on_shape_tuning(self.center_weight, 'shape_center_weight', value)
+
+    def _on_joint_weight(self, value):
+        self._on_shape_tuning(self.joint_weight, 'shape_joint_weight', float(value))
+
     def _on_grasp_model(self):
         if self.worker.busy:
             self.grasp_model.setCurrentIndex(self.grasp_model.findData(self.pipeline.grasp_model))
@@ -441,22 +586,64 @@ class MainWindow(QMainWindow):
             text += (f' | preliminary ({pre[0]:.3f}, {pre[1]:.3f}, {pre[2]:.3f}) m, '
                      f'pre-grasp ({pg[0]:.3f}, {pg[1]:.3f}, {pg[2]:.3f}) m '
                      f'from {targets.num_points} points')
+            if getattr(targets, 'height_lowered', False):
+                requested = getattr(targets, 'pre_grasp_requested', None)
+                requested_z = '' if requested is None else f' from {requested[2]:.3f} m'
+                text += (f' | WARNING: pre-grasp lowered{requested_z} to {pg[2]:.3f} m - '
+                         f'the requested pose could not be reached only because of its '
+                         f'height (joint_slider limit)')
         if len(detection.masks) > 1 and not self.worker.busy:
             text += ' | click another mask to select it'
         self._on_progress(text)
 
     def _show_wrist(self, result, correspondence_only=False):
         correspondence, grasp, pick = result.correspondence, result.grasp, result.pick
+        shape_result = getattr(result, 'shape_result', None)
         self.wrist_frozen = True
         self.wrist_view.text = (f'frozen | mask {int(correspondence.mask.sum())} px, '
                                 f'visibility {correspondence.visibility:.2f}')
         image = overlay_masks(result.image, [correspondence.mask], 0)
         if correspondence_only:
             self._on_progress('Object matched in the wrist image')
+        elif shape_result is not None:
+            self.shape_view.set_image(draw_shape_result(shape_result))
+            selected = shape_result.selected
+            if selected is None:
+                self.shape_view.text = (
+                    f'{len(shape_result.candidates)} candidates, '
+                    f'{shape_result.rejected_long} too wide | no grasp selected')
+                self._on_progress(
+                    f'At pre-grasp; shape contours: no grasp candidate | {result.pick_error}')
+            else:
+                parts = selected.score_parts
+                self.shape_view.text = (
+                    f'{len(shape_result.candidates)} candidates | thr '
+                    f'{getattr(shape_result, "threshold", 170)} | score '
+                    f'{selected.score:.1f} (angle {parts["angle"]:.0f}, centre '
+                    f'{parts["center"]:.0f}, length {parts["length"]:.0f}, joint '
+                    f'{parts.get("joint", 0.0):.0f} '
+                    f'[{parts.get("joint_deg", 0.0):.0f} deg]) | opening '
+                    f'{selected.opening * 1000:.0f} mm')
+                if pick is None:
+                    pick_text = f'no pick pose: {result.pick_error}'
+                else:
+                    x, y, z = pick.position
+                    self.wrist_view.text += f' | pick ({x:.3f}, {y:.3f}, {z:.3f}) m'
+                    pick_text = (f'pick pose ({x:.3f}, {y:.3f}, {z:.3f}) m, yaw '
+                                 f'{np.degrees(pick.yaw):.0f} deg from '
+                                 f'{pick.num_points} points')
+                self._on_progress(
+                    f'At pre-grasp; Shape contours (tool0): grasp at tool0 '
+                    f'({selected.center_tool[0]:.3f}, {selected.center_tool[1]:.3f}) m, '
+                    f'opening {selected.opening * 1000:.0f} mm, '
+                    f'score {selected.score:.1f} | {pick_text}')
+            self.shape_view.update()
         elif grasp is None:
+            self._clear_shape_view()
             self._on_progress('At pre-grasp; object matched in the wrist image, '
                               'but no grasp was detected')
         else:
+            self._clear_shape_view()
             image = draw_grasp(image, grasp)
             cx, cy = grasp.center
             warning = '' if grasp.on_mask else ' | WARNING: grasp center is off the object'
@@ -475,6 +662,12 @@ class MainWindow(QMainWindow):
                 f'opening {grasp.opening:.0f} px, jaw {grasp.jaw:.0f} px, '
                 f'score {grasp.score:.2f}{warning} | {pick_text}')
         self.wrist_view.set_image(image)
+        note = getattr(result, 'pregrasp_note', '') or \
+            getattr(self.pipeline, 'pregrasp_note', '')
+        if note and not correspondence_only:
+            self.wrist_view.text += f' | {note}'
+            self.status.setText(f'{self.status.text()} | WARNING: {note}')
+            self.wrist_view.update()
 
     def _on_stage(self, name, result):
         if name == 'detection':

@@ -9,8 +9,10 @@ import numpy as np
 @dataclass
 class GraspTargets:
     preliminary: np.ndarray  # xyz [m] in the base frame
-    pre_grasp: np.ndarray  # xyz [m] in the base frame
+    pre_grasp: np.ndarray  # xyz [m] in the base frame (effective, may be lowered)
     num_points: int
+    pre_grasp_requested: object = None  # pre-grasp xyz originally requested
+    height_lowered: bool = False  # pre_grasp was lowered due to the slider limit
 
 
 def mask_to_points(mask, depth_m, K, crop_offset=(0, 0), min_depth=0.1, max_depth=5.0):
@@ -122,6 +124,37 @@ def closest_yaw(yaw, reference):
     """yaw or yaw + pi (a parallel gripper is symmetric), whichever is closer to reference."""
     yaw = reference + math.remainder(yaw - reference, math.pi)
     return math.atan2(math.sin(yaw), math.cos(yaw))
+
+
+def compute_shape_pick_pose(points_base, points_tool, tool_rotation, tool_translation,
+                            center_tool, angle_tool, reference_yaw, radius=0.02,
+                            z_percentile=95.0, min_points=10):
+    """Pick pose from a shape-image grasp candidate given in the tool0 x/y plane.
+
+    points_base / points_tool: the same object points in base and in tool0.
+    tool_rotation / tool_translation: tool0 in the base frame. center_tool is
+    (x, y) [m] in tool0, angle_tool the opening direction in the tool0 x/y
+    plane. xy is the candidate transformed to base, z the given percentile of
+    the base heights of object points within radius (in tool0 x/y) of the
+    candidate, or of all object points if too few are near it. The yaw aligns
+    the opening direction in base, picking the side closer to reference_yaw.
+    """
+    points_base = np.asarray(points_base, dtype=np.float64)
+    points_tool = np.asarray(points_tool, dtype=np.float64)
+    if len(points_base) == 0 or len(points_base) != len(points_tool):
+        raise ValueError('no object points for the shape pick pose')
+    rotation = np.asarray(tool_rotation, dtype=np.float64)
+    origin = np.asarray(tool_translation, dtype=np.float64)
+    centre = np.asarray(center_tool, dtype=np.float64)
+    near = np.linalg.norm(points_tool[:, :2] - centre, axis=1) <= radius
+    near_center = int(near.sum()) >= min_points
+    heights = points_base[near] if near_center else points_base
+    z = float(np.percentile(heights[:, 2], z_percentile))
+    position = origin + rotation @ np.array([centre[0], centre[1], 0.0])
+    position = np.array([position[0], position[1], z])
+    direction = rotation @ np.array([math.cos(angle_tool), math.sin(angle_tool), 0.0])
+    yaw = closest_yaw(math.atan2(direction[1], direction[0]), reference_yaw)
+    return PickPose(position, yaw, int(len(heights)), near_center)
 
 
 def compute_pick_pose(points_base, camera_rotation, camera_translation, K, mask, center, angle,

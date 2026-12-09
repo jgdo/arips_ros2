@@ -13,8 +13,8 @@ import numpy as np
 from sensor_msgs_py.point_cloud2 import read_points_numpy
 
 from object_grasping.geometry import (
-    compute_grasp_targets, compute_pick_pose, depth_to_meters, mask_to_points,
-    transform_points)
+    compute_grasp_targets, compute_pick_pose, compute_shape_pick_pose, depth_to_meters,
+    mask_to_points, points_in_mask, transform_points)
 from object_grasping.ros_interface import RosError, check_stop, tool_down_offset
 from object_grasping.scara_ik import select_common_branch, select_stereo_plan
 
@@ -51,6 +51,9 @@ class WristView:
     cloud: np.ndarray  # Nx3 stereo cloud in the base frame
     camera_pose: tuple  # (R, t) of the wrist camera in the base frame
     K: np.ndarray  # rectified wrist camera intrinsics
+    tool_pose: tuple = None  # (R, t) of tool0 in the base frame at capture
+    points_object_base: np.ndarray = None  # mask-filtered cloud points in the base frame
+    points_tool: np.ndarray = None  # the same points in the tool0 frame
 
 
 @dataclass
@@ -60,6 +63,8 @@ class GraspResult:
     grasp: object = None
     pick: object = None
     pick_error: str = ''
+    shape_result: object = None
+    pregrasp_note: str = ''  # e.g. pre-grasp lowered because of the slider height limit
 
 
 class GraspPipeline:
@@ -67,11 +72,31 @@ class GraspPipeline:
         self.node = node
         self.grasp_detectors = {}
         self.grasp_model = node.p('grasp_model')
+        try:
+            self.shape_contour_epsilon = float(node.p('shape_contour_epsilon'))
+        except Exception:
+            self.shape_contour_epsilon = 0.02
+        try:
+            self.shape_pixel_threshold = int(node.p('shape_pixel_threshold'))
+        except Exception:
+            self.shape_pixel_threshold = 170
+        try:
+            self.shape_joint_weight = float(node.p('shape_joint_weight'))
+        except Exception:
+            self.shape_joint_weight = 0.25
+        self.shape_center_weight = self._shape_param('shape_center_weight', 1.0)
         self.detection = None
         self.wrist = None  # WristView of the last pre-grasp move
         self.pick_pose = None
+        self.pregrasp_height_lowered = False
+        self.pregrasp_note = ''
+        self.above_pick_height_lowered = False
+        self.above_pick_note = ''
 
     def load_models(self, progress=lambda text: None):
+        if self.grasp_model == 'shape_contours':
+            progress('Shape contour grasp detection ready (no model to load)')
+            return
         self._grasp_detector(progress)
 
     def _grasp_detector(self, progress):
@@ -94,12 +119,120 @@ class GraspPipeline:
             self.grasp_detectors[name] = detector
         return self.grasp_detectors[name]
 
+    def _shape_param(self, name, default):
+        try:
+            return type(default)(self.node.p(name))
+        except Exception:
+            return default
+
+    def _apply_joint_scoring(self, shape_result):
+        """Add the joint-movement score component to every shape candidate in place.
+
+        For each candidate the pick pose is solved with IK; the cheapest valid
+        elbow branch (by summed revolute-joint movement in degrees from the
+        current arm position) costs shape_joint_weight points per degree.
+        Candidates without an IK solution get an infinite joint cost. If the
+        node cannot report current joints / IK, scoring is left unchanged.
+        """
+        node = self.node
+        get_current = getattr(node, 'current_arm_joints', None)
+        tool_pose = getattr(node, 'tool_pose', None)
+        branches_fn = getattr(node, 'compute_ik_branches', None)
+        ik_fn = getattr(node, 'compute_ik', None)
+        if get_current is None or tool_pose is None or (branches_fn is None and ik_fn is None):
+            return
+        try:
+            current = get_current()
+        except Exception:
+            return
+        if not current or self.wrist is None or self.wrist.tool_pose is None:
+            return
+        from object_grasping.shape_grasp import joint_movement_cost
+        weight = float(getattr(self, 'shape_joint_weight', 0.25))
+        reference_yaw = self.detection.yaw if self.detection is not None else 0.0
+        for candidate in shape_result.candidates:
+            try:
+                pick = compute_shape_pick_pose(
+                    self.wrist.points_object_base, self.wrist.points_tool,
+                    *self.wrist.tool_pose, candidate.center_tool, candidate.angle_tool,
+                    reference_yaw,
+                    radius=self._shape_param('pick_radius', 0.02),
+                    z_percentile=self._shape_param('z_percentile', 95.0))
+                pose = tool_pose(pick.position, pick.yaw)
+                if branches_fn is not None:
+                    options = list(branches_fn(pose).values())
+                else:
+                    options = [ik_fn(pose)]
+                if not options:
+                    raise ValueError('no IK solution')
+                cost, degrees = min(
+                    (joint_movement_cost(current, joints, weight) for joints in options),
+                    key=lambda item: item[0])
+            except Exception:
+                cost, degrees = float('inf'), float('inf')
+            candidate.score_parts['joint'] = float(cost)
+            candidate.score_parts['joint_deg'] = float(degrees)
+            candidate.score = float(candidate.score + cost)
+        shape_result.candidates.sort(key=lambda c: (c.score, c.opening))
+        shape_result.selected = shape_result.candidates[0] if shape_result.candidates else None
+
+    def detect_shape_grasp(self, progress=lambda text: None):
+        """Shape-image grasp detection on the mask-filtered cloud in tool0."""
+        wrist = self.wrist
+        if wrist is None:
+            raise RosError('No wrist image matched yet')
+        from object_grasping.shape_grasp import detect_shape_grasp
+        result = GraspResult(wrist.image, wrist.correspondence)
+        self.pick_pose = None
+        if wrist.points_tool is None or len(wrist.points_tool) == 0:
+            result.pick_error = 'no stereo cloud points on the object mask'
+            return result
+        progress('Building shape image in the tool0 frame ...')
+        try:
+            shape_result = detect_shape_grasp(
+                wrist.points_tool,
+                size=self._shape_param('shape_image_size', 128),
+                epsilon_fraction=float(self.shape_contour_epsilon),
+                max_opening=self._shape_param('shape_max_opening', 0.045),
+                threshold=int(getattr(self, 'shape_pixel_threshold', 170)),
+                close_iterations=self._shape_param('shape_close_iterations', 2),
+                center_weight=self.shape_center_weight)
+        except ValueError as error:
+            result.pick_error = str(error)
+            return result
+        self._apply_joint_scoring(shape_result)
+        result.shape_result = shape_result
+        selected = shape_result.selected
+        if selected is None:
+            result.pick_error = (
+                f'no grasp candidate within '
+                f'{self._shape_param("shape_max_opening", 0.045) * 1000:.0f} mm opening '
+                f'({shape_result.rejected_long} rejected as too wide, '
+                f'{len(shape_result.candidates)} candidates)')
+            return result
+        progress('Scoring shape grasp candidates ...')
+        try:
+            result.pick = compute_shape_pick_pose(
+                wrist.points_object_base, wrist.points_tool, *wrist.tool_pose,
+                selected.center_tool, selected.angle_tool,
+                self.detection.yaw if self.detection is not None else 0.0,
+                radius=self._shape_param('pick_radius', 0.02),
+                z_percentile=self._shape_param('z_percentile', 95.0))
+        except ValueError as error:
+            result.pick_error = str(error)
+        else:
+            self.node.publish_pick(result.pick.position, result.pick.yaw)
+        self.pick_pose = result.pick
+        return result
+
     def detect_grasp(self, progress=lambda text: None):
         """Detect a grasp rectangle on the object matched in the last wrist image and turn
         it into a pick pose with the stereo cloud."""
         wrist = self.wrist
         if wrist is None:
             raise RosError('No wrist image matched yet')
+        if self.grasp_model == 'shape_contours':
+            return self.detect_shape_grasp(progress)
         from object_grasping.grasp_detection import GRASP_MODELS, fit_opening
         detector = self._grasp_detector(progress)
         progress(f'Detecting a grasp in the wrist image ({GRASP_MODELS[self.grasp_model]}) ...')
@@ -130,19 +263,44 @@ class GraspPipeline:
         return f'{link} at ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})'
 
     def pick(self, progress=lambda text: None, stop=None):
-        """Open the claw, descend through the pick pose, close the claw and lift."""
+        """Open the claw, descend through the pick pose, close the claw and lift.
+
+        If the pose above the pick pose has no IK solution only because of
+        its height (the joint_slider limit), it is lowered as little as
+        possible -- never below the pick pose itself -- instead of failing,
+        and the same lowered pose is used for the lift.
+        """
         check_stop(stop)
         pick = self.pick_pose
         if pick is None:
             raise RosError('No pick pose yet')
         node = self.node
         p = node.p
-        above = pick.position + np.array([0.0, 0.0, p('pick_approach')])
+        requested_above = pick.position + np.array([0.0, 0.0, p('pick_approach')])
         below = pick.position - np.array([0.0, 0.0, p('pick_depth')])
-        above_branches = node.compute_ik_branches(node.tool_pose(above, pick.yaw))
+        self.above_pick_height_lowered = False
+        self.above_pick_note = ''
+        above, above_branches, lowered, slider_only = self._lower_until_reachable(
+            requested_above, pick.yaw, float(pick.position[2]), stop=stop)
         check_stop(stop)
         if not above_branches:
+            if slider_only:
+                raise RosError(
+                    'The pose above the pick pose could not be reached only because of '
+                    'its height (joint_slider limit), even at the pick pose height')
             raise RosError('The pose above the pick pose is unreachable')
+        if lowered:
+            self.above_pick_height_lowered = True
+            self.above_pick_note = (
+                f'Above-pick pose lowered from {requested_above[2]:.3f} m to '
+                f'{above[2]:.3f} m: the requested pose could not be reached only '
+                f'because of its height (joint_slider limit); now '
+                f'{(above[2] - pick.position[2]) * 100:.1f} cm above the pick pose')
+            progress(f'{self.above_pick_note} ...')
+            try:
+                node.get_logger().warning(self.above_pick_note)
+            except Exception:
+                pass
         below_branches = node.compute_ik_branches(node.tool_pose(below, pick.yaw))
         check_stop(stop)
         if not below_branches:
@@ -192,6 +350,7 @@ class GraspPipeline:
     def detect(self, image, crop, prompt, progress=lambda text: None, stop=None):
         """Segment prompt in the crop (x, y, w, h) of the frozen image and compute targets."""
         self.detection = None
+        self.wrist = self.pick_pose = None
         check_stop(stop)
         progress('Waiting for a depth image ...')
         depth, depth_header = self.node.grab_depth()
@@ -220,6 +379,7 @@ class GraspPipeline:
 
     def select(self, index):
         """Use instance index as the object and (re)compute and publish its grasp targets."""
+        self.wrist = self.pick_pose = None
         detection = self.detection
         detection.selected = index
         detection.targets = None
@@ -248,18 +408,88 @@ class GraspPipeline:
             stop.wait(delay)
         return self.node.capture_wrist(settle)
 
-    def plan_stereo_moves(self, pre_grasp, yaw, offset, stop=None):
-        """Precompute IK for both stereo poses in a single shared SCARA elbow configuration.
+    def _param_or(self, name, default):
+        try:
+            return self.node.p(name)
+        except Exception:
+            return default
 
-        Prefers the robot's starting elbow sign across both offset directions (+offset, -offset)
-        before falling back to the flipped elbow sign (so any flip happens only before the first
-        stereo pose, never between the two stereo poses).
+    def _slider_only_failure(self, xyz, yaw):
+        """True/False if the pose fails IK only due to joint_slider, None if unknown.
+
+        True when the analytical SCARA model puts the required slider value
+        outside its limits (height is the only thing the slider depends on).
+        Without a diagnosis, a reachable lowered pose (same x/y/yaw) also
+        proves the failure was height-only, so None lets the caller probe.
+        """
+        diagnose = getattr(self.node, 'slider_diagnosis', None)
+        if diagnose is None:
+            return None
+        try:
+            diagnosis = diagnose(self.node.tool_pose(xyz, yaw))
+        except Exception:
+            return None
+        if diagnosis is None:
+            return None
+        required, (low, high) = diagnosis
+        return not (low <= required <= high)
+
+    def _lower_until_reachable(self, xyz, yaw, floor_z, stop=None):
+        """IK branches for xyz, lowering only its height towards floor_z if needed.
+
+        Returns (xyz_used, branches, lowered, slider_only): xyz_used is xyz
+        itself when reachable as requested; otherwise the highest height at
+        or above floor_z (bisected towards the joint_slider limit) with an IK
+        solution, and lowered=True. branches is empty when no height down to
+        floor_z is reachable. slider_only is True/False when the original
+        failure is known to be (not) a pure height failure, else None.
         """
         node = self.node
-        start_sign = node.elbow_sign()
-        second_branches = node.compute_ik_branches(node.tool_pose(pre_grasp, yaw))
-        if not second_branches:
-            raise RosError('The pre-grasp pose is unreachable')
+        requested = np.asarray(xyz, dtype=np.float64)
+        branches = node.compute_ik_branches(node.tool_pose(requested, yaw))
+        if branches:
+            return requested, branches, False, False
+        slider_only = self._slider_only_failure(requested, yaw)
+        if slider_only is False or floor_z >= requested[2] - 1e-9:
+            return requested, {}, False, slider_only
+        # Probe downwards in 5 mm steps, then refine the highest reachable
+        # height by bisection between the last unreachable and first reachable z.
+        steps = []
+        z = requested[2] - 0.005
+        while z > floor_z + 1e-9:
+            steps.append(z)
+            z -= 0.005
+        steps.append(float(floor_z))
+        reachable_z, reachable_branches = None, None
+        last_failed_z = requested[2]
+        for probe_z in steps:
+            check_stop(stop)
+            trial = requested.copy()
+            trial[2] = probe_z
+            branches = node.compute_ik_branches(node.tool_pose(trial, yaw))
+            if branches:
+                reachable_z, reachable_branches = probe_z, branches
+                break
+            last_failed_z = probe_z
+        if reachable_z is None:
+            return requested, {}, False, slider_only
+        low, high = reachable_z, last_failed_z  # reachable at low, unreachable at high
+        for _ in range(5):
+            mid = 0.5 * (low + high)
+            trial = requested.copy()
+            trial[2] = mid
+            branches = node.compute_ik_branches(node.tool_pose(trial, yaw))
+            if branches:
+                low, reachable_branches = mid, branches
+            else:
+                high = mid
+        lowered = requested.copy()
+        lowered[2] = low
+        return lowered, reachable_branches, True, True
+
+    def _build_stereo_plan(self, pre_grasp, yaw, offset, start_sign, second_branches, stop):
+        """Stereo plan at one pre-grasp height, or None if branches don't share an elbow."""
+        node = self.node
         first_candidates = []
         for signed_offset in (offset, -offset):
             check_stop(stop)
@@ -268,8 +498,8 @@ class GraspPipeline:
             first_candidates.append((signed_offset, first_xyz, first_branches))
         plan = select_stereo_plan(first_candidates, second_branches, start_sign)
         if plan is None:
-            raise RosError(
-                'Cannot reach both stereo poses in the same SCARA elbow configuration')
+            return None
+        plan.second_xyz = np.asarray(pre_grasp, dtype=np.float64)
         elbow = node.p('elbow_joint')
         node.get_logger().info(
             f'Stereo IK plan: start_sign={start_sign:+d}, chosen_sign={plan.elbow_sign:+d} '
@@ -277,6 +507,70 @@ class GraspPipeline:
             f'first {elbow}={plan.first_joints[elbow]:+.3f}, '
             f'second {elbow}={plan.second_joints[elbow]:+.3f}')
         return plan
+
+    def plan_stereo_moves(self, pre_grasp, yaw, offset, stop=None, object_z=None):
+        """Precompute IK for both stereo poses in a single shared SCARA elbow configuration.
+
+        Prefers the robot's starting elbow sign across both offset directions (+offset, -offset)
+        before falling back to the flipped elbow sign (so any flip happens only before the first
+        stereo pose, never between the two stereo poses).
+
+        If the requested pre-grasp pose has no IK solution only because of its
+        height (the prismatic joint_slider limit), the pre-grasp is lowered
+        towards the object -- at most down to pregrasp_min_offset (default
+        5 cm) above object_z -- preferring the highest reachable height, i.e.
+        sticking to the requested pregrasp_offset whenever possible. The
+        returned plan then has height_lowered=True.
+        """
+        node = self.node
+        requested = np.asarray(pre_grasp, dtype=np.float64)
+        self.pregrasp_height_lowered = False
+        self.pregrasp_note = ''
+        start_sign = node.elbow_sign()
+        second_branches = node.compute_ik_branches(node.tool_pose(requested, yaw))
+        if second_branches:
+            plan = self._build_stereo_plan(
+                requested, yaw, offset, start_sign, second_branches, stop)
+            if plan is None:
+                raise RosError(
+                    'Cannot reach both stereo poses in the same SCARA elbow configuration')
+            plan.requested_second_xyz = requested.copy()
+            return plan
+
+        # No IK at the requested height: only a slider (height) failure may be
+        # fixed by lowering; anything else stays unreachable.
+        min_offset = float(self._param_or('pregrasp_min_offset', 0.05))
+        if object_z is None:
+            targets = self.detection.targets if self.detection is not None else None
+            object_z = None if targets is None else float(targets.preliminary[2])
+        if object_z is None:
+            if self._slider_only_failure(requested, yaw):
+                raise RosError(
+                    'The pre-grasp pose could not be reached only because of its height '
+                    '(joint_slider limit)')
+            raise RosError('The pre-grasp pose is unreachable')
+        floor_z = float(object_z) + min_offset
+        lowered, reachable_branches, was_lowered, slider_only = \
+            self._lower_until_reachable(requested, yaw, floor_z, stop=stop)
+        if was_lowered:
+            plan = self._build_stereo_plan(
+                lowered, yaw, offset, start_sign, reachable_branches, stop)
+            if plan is not None:
+                plan.height_lowered = True
+                plan.requested_second_xyz = requested.copy()
+                self.pregrasp_height_lowered = True
+                self.pregrasp_note = (
+                    f'Pre-grasp lowered from {requested[2]:.3f} m to {lowered[2]:.3f} m: '
+                    f'the requested pose could not be reached only because of its height '
+                    f'(joint_slider limit); now {lowered[2] - float(object_z):.2f} m '
+                    f'above the object')
+                node.get_logger().warning(self.pregrasp_note)
+                return plan
+        if slider_only:
+            raise RosError(
+                'The pre-grasp pose could not be reached only because of its height '
+                f'(joint_slider limit), even {min_offset * 100:.0f} cm above the object')
+        raise RosError('The pre-grasp pose is unreachable')
 
     def move_to_pregrasp_and_match(self, progress=lambda text: None,
                                    stage=lambda name, result: None, stop=None):
@@ -291,13 +585,32 @@ class GraspPipeline:
         self.pick_pose = None
         check_stop(stop)
         pre_grasp = detection.targets.pre_grasp
+        if getattr(detection.targets, 'height_lowered', False) and \
+                getattr(detection.targets, 'pre_grasp_requested', None) is not None:
+            pre_grasp = detection.targets.pre_grasp_requested
         offset, settle_s = p('stereo_offset'), p('stereo_settle_s')
         progress('Calculating IK for both stereo poses ...')
-        plan = self.plan_stereo_moves(pre_grasp, detection.yaw, offset, stop=stop)
+        plan = self.plan_stereo_moves(
+            pre_grasp, detection.yaw, offset, stop=stop,
+            object_z=float(detection.targets.preliminary[2]))
+        if plan.second_xyz is not None:
+            pre_grasp = np.asarray(plan.second_xyz, dtype=np.float64)
+        if plan.height_lowered:
+            progress(f'{self.pregrasp_note} ...')
+            detection.targets.pre_grasp_requested = np.asarray(
+                plan.requested_second_xyz, dtype=np.float64)
+            detection.targets.pre_grasp = pre_grasp.copy()
+            detection.targets.height_lowered = True
+            try:
+                node.publish_targets(detection.targets.preliminary, pre_grasp, detection.yaw)
+            except Exception:
+                pass
         flip_note = ' (flipping elbow before first stereo pose)' if plan.flipped else ''
+        height_note = ' (pre-grasp lowered, joint_slider height limit)' \
+            if plan.height_lowered else ''
         progress(
             f'Moving to the first stereo view ({plan.offset * 100:+.0f} cm along tool y)'
-            f'{flip_note} ...')
+            f'{flip_note}{height_note} ...')
         self._move_joints_and_settle(
             plan.first_joints, self._pose_label(plan.first_xyz), settle_s, stop=stop)
         check_stop(stop)
@@ -313,17 +626,29 @@ class GraspPipeline:
         cloud = transform_points(cloud.astype(np.float64), *node.lookup(
             p('base_frame'), cloud_msg.header.frame_id, cloud_msg.header.stamp))
         camera_pose = node.lookup(p('base_frame'), frame.header.frame_id, frame.header.stamp)
+        tool_pose = node.lookup(p('base_frame'), p('tool_frame'), frame.header.stamp)
         progress('Matching the object in the wrist image ...')
         correspondence = node.match_correspondence(
             detection.crop_image, detection.mask, frame.image, stop=stop)
-        stage('correspondence', GraspResult(frame.image, correspondence))
+        stage('correspondence', GraspResult(
+            frame.image, correspondence, pregrasp_note=self.pregrasp_note))
         check_stop(stop)
-        self.wrist = WristView(frame.image, correspondence, cloud, camera_pose,
-                               node.wrist_camera_matrix())
+        K = node.wrist_camera_matrix()
+        points_object_base = points_in_mask(cloud, *camera_pose, K, correspondence.mask)
+        base_in_tool = node.lookup(p('tool_frame'), p('base_frame'), frame.header.stamp)
+        points_tool = transform_points(points_object_base, *base_in_tool)
+        self.wrist = WristView(
+            frame.image, correspondence, cloud, camera_pose, K,
+            tool_pose=tool_pose, points_object_base=points_object_base,
+            points_tool=points_tool)
         result = self.detect_grasp(progress)
+        result.pregrasp_note = self.pregrasp_note
         check_stop(stop)
         return result
 
     def reset_arm(self, progress=lambda text: None, stop=None):
+        """Release the claw first, only then move the arm to the reset pose."""
+        self.release(progress, stop=stop)
+        check_stop(stop)
         progress('Moving the arm to the reset pose ...')
         self.node.move_reset(stop=stop)

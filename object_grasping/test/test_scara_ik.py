@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from object_grasping.geometry import GraspTargets, quaternion_to_matrix
+from object_grasping.geometry import GraspTargets, PickPose, quaternion_to_matrix
 from object_grasping.pipeline import Detection, GraspPipeline
 from object_grasping.ros_interface import RosError, tool_down_quaternion
 from object_grasping.scara_ik import (
@@ -246,6 +246,14 @@ class _FakeGraspNode:
     def tool_pose(self, xyz, yaw):
         return (np.asarray(xyz, dtype=np.float64), float(yaw))
 
+    def slider_diagnosis(self, pose):
+        xyz, yaw = pose
+        rot = quaternion_to_matrix(*tool_down_quaternion(yaw))
+        required = self._scara.required_slider(xyz, rot)
+        if required is None:
+            return None
+        return required, self._scara.slider_limits
+
     def compute_ik_branches(self, pose):
         xyz, yaw = pose
         self.events.append(('ik', tuple(np.round(xyz, 4))))
@@ -254,6 +262,10 @@ class _FakeGraspNode:
         if self._branch_filter is not None:
             branches = self._branch_filter(xyz, branches)
         return branches
+
+    def set_claw(self, position, stop=None):
+        self.events.append(('claw', position))
+        return position
 
     def move_joints(self, joints, what, elbow_sign=None, stop=None):
         self.events.append(('move', dict(joints), elbow_sign))
@@ -325,6 +337,58 @@ def test_pipeline_precomputes_both_stereo_iks_before_moving():
     assert second_move_joints['joint_3'] < 0.0
 
 
+def test_scara_required_slider_diagnoses_height_failures():
+    scara = _make_scara()
+    rot = quaternion_to_matrix(*tool_down_quaternion(-math.pi / 2.0))
+    low, high = scara.slider_limits
+    assert low <= scara.required_slider([0.38, -0.10, 0.85], rot) <= high
+    assert scara.required_slider([0.38, -0.10, 0.95], rot) > high
+    assert scara.required_slider([0.38, -0.10, 0.85], np.eye(3)) is None
+
+
+def test_pipeline_lowers_pregrasp_when_only_slider_height_blocks_it():
+    scara = _make_scara()
+    node = _FakeGraspNode(scara, start_elbow=1.2)
+    pipeline = GraspPipeline(node)
+    # Requested 0.90 m needs joint_slider > 0.871; object top at 0.75 m, so the
+    # arm may lower to at most 0.80 m (5 cm above the object).
+    plan = pipeline.plan_stereo_moves(
+        np.array([0.38, -0.10, 0.90]), -math.pi / 2.0, 0.04, object_z=0.75)
+    assert plan.height_lowered is True
+    assert plan.second_xyz[2] == pytest.approx(0.877, abs=0.002)
+    assert plan.second_xyz[2] >= 0.80
+    assert plan.second_joints['joint_slider'] <= scara.slider_limits[1] + 1e-9
+    assert pipeline.pregrasp_height_lowered is True
+    assert 'only because of its height (joint_slider limit)' in pipeline.pregrasp_note
+
+    # The requested height is used unchanged whenever it is reachable.
+    plan = pipeline.plan_stereo_moves(
+        np.array([0.38, -0.10, 0.85]), -math.pi / 2.0, 0.04, object_z=0.75)
+    assert plan.height_lowered is False
+    assert plan.second_xyz[2] == pytest.approx(0.85)
+    assert pipeline.pregrasp_height_lowered is False
+
+
+def test_pipeline_height_fallback_reports_when_even_5cm_is_too_high():
+    scara = _make_scara()
+    node = _FakeGraspNode(scara, start_elbow=1.2)
+    pipeline = GraspPipeline(node)
+    with pytest.raises(RosError, match='only because of its height'):
+        pipeline.plan_stereo_moves(
+            np.array([0.38, -0.10, 0.95]), -math.pi / 2.0, 0.04, object_z=0.85)
+
+
+def test_pipeline_does_not_lower_pregrasp_for_non_height_failures():
+    scara = _make_scara()
+    node = _FakeGraspNode(scara, start_elbow=1.2)
+    pipeline = GraspPipeline(node)
+    # x=0.50 is beyond horizontal reach; the slider value itself is in range.
+    with pytest.raises(RosError, match='pre-grasp pose is unreachable'):
+        pipeline.plan_stereo_moves(
+            np.array([0.50, -0.10, 0.85]), -math.pi / 2.0, 0.04, object_z=0.75)
+    assert pipeline.pregrasp_height_lowered is False
+
+
 def test_pipeline_flips_only_before_first_pose_and_never_moves_if_no_shared_branch():
     scara = _make_scara()
     # At (0.34, 0.04, 0.85) only +1 is within joint_2 limits. Start at -1 -> must flip to +1
@@ -348,3 +412,70 @@ def test_pipeline_flips_only_before_first_pose_and_never_moves_if_no_shared_bran
     with pytest.raises(RosError, match='same SCARA elbow configuration'):
         pipeline2.plan_stereo_moves(np.array([0.38, -0.10, 0.85]), -math.pi / 2.0, 0.04)
     assert not any(e[0] == 'move' for e in node2.events)
+
+
+def test_pick_lowers_above_pose_when_only_slider_height_blocks_it():
+    scara = _make_scara()
+    node = _FakeGraspNode(scara, start_elbow=1.2)
+    pipeline = GraspPipeline(node)
+    # Above pose at 0.86 + 0.03 = 0.89 m needs joint_slider > 0.871, while
+    # the pick pose (0.86 m) and below pose (0.85 m) are reachable.
+    pipeline.pick_pose = PickPose(
+        position=np.array([0.38, -0.10, 0.86]), yaw=-math.pi / 2.0,
+        num_points=10, near_center=True)
+    closed = pipeline.pick()
+    assert closed == pytest.approx(node.p('claw_closed'))
+    assert pipeline.above_pick_height_lowered is True
+    assert 'only because of its height (joint_slider limit)' in pipeline.above_pick_note
+    moves = [e[1] for e in node.events if e[0] == 'move']
+    assert len(moves) == 3  # above, below, lift to the same lowered above pose
+    assert moves[0]['joint_slider'] <= scara.slider_limits[1] + 1e-9
+    assert moves[0]['joint_slider'] == pytest.approx(
+        scara.slider_limits[1], abs=0.002)
+    assert moves[0] == moves[2]
+    assert moves[1]['joint_slider'] < moves[0]['joint_slider']
+
+
+def test_pick_keeps_requested_above_pose_when_reachable():
+    scara = _make_scara()
+    node = _FakeGraspNode(scara, start_elbow=1.2)
+    pipeline = GraspPipeline(node)
+    pipeline.pick_pose = PickPose(
+        position=np.array([0.38, -0.10, 0.80]), yaw=-math.pi / 2.0,
+        num_points=10, near_center=True)
+    pipeline.pick()
+    assert pipeline.above_pick_height_lowered is False
+    moves = [e[1] for e in node.events if e[0] == 'move']
+    expected = scara.solve_all(
+        [0.38, -0.10, 0.83], quaternion_to_matrix(*tool_down_quaternion(-math.pi / 2.0)))
+    assert moves[0]['joint_slider'] == pytest.approx(
+        expected[1]['joint_slider'] if 1 in expected else
+        expected[-1]['joint_slider'])
+
+
+def test_pick_reports_height_only_failure_of_above_pose():
+    scara = _make_scara()
+    node = _FakeGraspNode(scara, start_elbow=1.2)
+    pipeline = GraspPipeline(node)
+    # Even the pick pose height itself (floor for lowering) is above the slider limit.
+    pipeline.pick_pose = PickPose(
+        position=np.array([0.38, -0.10, 0.89]), yaw=-math.pi / 2.0,
+        num_points=10, near_center=True)
+    with pytest.raises(RosError, match='above the pick pose could not be reached only '
+                                       'because of its height'):
+        pipeline.pick()
+    assert not any(e[0] in ('move', 'claw') for e in node.events)
+
+
+def test_pick_does_not_lower_above_pose_for_non_height_failures():
+    scara = _make_scara()
+    node = _FakeGraspNode(scara, start_elbow=1.2)
+    pipeline = GraspPipeline(node)
+    # x=0.50 is beyond horizontal reach; the slider value is in range.
+    pipeline.pick_pose = PickPose(
+        position=np.array([0.50, -0.10, 0.80]), yaw=-math.pi / 2.0,
+        num_points=10, near_center=True)
+    with pytest.raises(RosError, match='pose above the pick pose is unreachable'):
+        pipeline.pick()
+    assert pipeline.above_pick_height_lowered is False
+    assert not any(e[0] in ('move', 'claw') for e in node.events)

@@ -213,6 +213,9 @@ class GraspNode(Node):
             ('wrist_timeout_s', 3.0),
             ('z_percentile', 95.0),
             ('pregrasp_offset', 0.10),
+            # lowest pre-grasp height above the object allowed when the requested
+            # pre-grasp is unreachable only because of the joint_slider limit
+            ('pregrasp_min_offset', 0.05),
             ('detect_object_service', '/detect_object'),
             ('match_correspondence_service', '/match_correspondence'),
             ('detect_timeout_s', 30.0),
@@ -220,8 +223,20 @@ class GraspNode(Node):
             ('grasp_cnn_repo', 'Zainulabedin1/cornell-grasp-detection'),
             ('grasp_cnn_revision', '2244a04871ea83ed99566d5167c35e96f9670028'),
             ('grconvnet_dir', '/home/rosuser/colcon_ws/models/grconvnet_rgb'),
-            # graspcnn or grconvnet_<grasp_anything|jacquard|cornell>
-            ('grasp_model', 'grconvnet_cornell'),
+            # shape_contours, graspcnn or grconvnet_<grasp_anything|jacquard|cornell>
+            ('grasp_model', 'shape_contours'),
+            ('shape_image_size', 128),
+            ('shape_max_opening', 0.045),
+            ('shape_contour_epsilon', 0.02),
+            # shape-image pixels below this value are ignored for the contour
+            ('shape_pixel_threshold', 170),
+            # 3x3 morphological closings of the contour mask; closes 1-2 px
+            # gaps from sparse clouds on small objects (0 disables)
+            ('shape_close_iterations', 2),
+            # score points per millimetre from the shape's mass centre
+            ('shape_center_weight', 2.0),
+            # score points per degree of summed revolute-joint movement to a candidate
+            ('shape_joint_weight', 0.25),
             ('grasp_crop_margin', 0.2),
             ('grasp_fit_opening', True),
             ('device', 'cuda'),
@@ -510,6 +525,18 @@ class GraspNode(Node):
                 self._joint_lock.wait(remaining)
             return self._joint_positions[elbow]
 
+    def current_arm_joints(self, wait_timeout=1.0):
+        """Current {joint: position} of the arm joints from /joint_states, or None."""
+        joints = list(self.p('arm_joints'))
+        deadline = time.monotonic() + wait_timeout
+        with self._joint_lock:
+            while any(name not in self._joint_positions for name in joints):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return None
+                self._joint_lock.wait(remaining)
+            return {name: self._joint_positions[name] for name in joints}
+
     def elbow_sign(self, wait_timeout=1.0):
         """Current SCARA elbow branch (+1 for elbow >= 0, -1 for elbow < 0)."""
         pos = self.elbow_position(wait_timeout=wait_timeout)
@@ -718,6 +745,22 @@ class GraspNode(Node):
             elif elbow_sign_of(q3) == sign:
                 valid[sign] = joints
         return valid
+
+    def slider_diagnosis(self, pose_stamped):
+        """(required_slider, (min, max)) for a tool pose, or None if unavailable.
+
+        Uses the analytical SCARA model: the required prismatic joint_slider
+        value (unclamped) and its limits. None when no analytical model is
+        loaded or the pose orientation is not achievable by the SCARA arm.
+        """
+        scara = self._get_scara()
+        if scara is None:
+            return None
+        xyz, rot = self._pose_in_base(pose_stamped)
+        required = scara.required_slider(xyz, rot)
+        if required is None:
+            return None
+        return required, scara.slider_limits
 
     def compute_ik(self, pose_stamped, elbow_sign=None):
         """Solve IK for tool_frame at pose_stamped; return {joint_name: position} for arm.
