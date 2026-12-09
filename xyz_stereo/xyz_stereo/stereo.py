@@ -65,35 +65,52 @@ def epipolar_residual(k, r, t, x1, x2):
     return _ray_residual(k_inv, r, t, np.c_[x1, ones] @ k_inv.T, np.c_[x2, ones] @ k_inv.T)
 
 
-def refine_pose(k, r, t, x1, x2, *, prior=0.01, rotation_sigma_deg=0.5, position_sigma=0.0015):
+def _soft_l1(residual, scale):
+    """Residuals whose squares are the soft-L1 cost of `residual`."""
+    return np.sign(residual) * scale * np.sqrt(
+        2 * (np.sqrt(1 + (residual / scale) ** 2) - 1))
+
+
+def refine_pose(k, r, t, x1, x2, *, prior=0.01, rotation_sigma_deg=0.5, pan_sigma_deg=0.05,
+                position_sigma=0.0015, robust_px=0.5):
     """Correct the measured pose so matches x1 -> x2 satisfy the epipolar constraint.
 
     Rotation and baseline direction are free, the baseline length is kept. A
     one-sigma deviation from the measured pose costs as much as `prior` px^2
     of mean squared residual, which keeps unobservable directions in place.
+    Rotating about the image axis perpendicular to the baseline ("pan") moves
+    matches along their epipolar lines: the matches barely see it, but it
+    shifts all disparities and so the depth scale. Fitting it lets image noise
+    move a table by centimetres between nearly identical pairs, so it follows
+    the measured pose (`pan_sigma_deg`).
     """
     t = np.asarray(t, dtype=np.float64)
     length = np.linalg.norm(t)
     direction_sigma = np.degrees(np.arctan2(position_sigma, length))
-    sigma = np.array([rotation_sigma_deg] * 3 + [direction_sigma] * 2)
-    # Two axes perpendicular to the baseline to rotate it about.
-    a = np.cross(t, [0.0, 0.0, 1.0] if abs(t[2]) < 0.9 * length else [1.0, 0.0, 0.0])
-    a /= np.linalg.norm(a)
-    b = np.cross(t, a) / length
+    # Baseline, pan axis and the third axis, in second camera coordinates.
+    e1 = t / length
+    e2 = np.cross([0.0, 0.0, 1.0] if abs(e1[2]) < 0.9 else [1.0, 0.0, 0.0], e1)
+    e2 /= np.linalg.norm(e2)
+    axes = np.stack([e1, e2, np.cross(e1, e2)])
+    sigma = np.array([rotation_sigma_deg, pan_sigma_deg, rotation_sigma_deg,
+                      direction_sigma, direction_sigma])
 
     def pose(p):
-        return cv2.Rodrigues(p[:3])[0] @ r, cv2.Rodrigues(a * p[3] + b * p[4])[0] @ t
+        # p[3:] turn the baseline about the pan and the third axis.
+        return (cv2.Rodrigues(axes.T @ p[:3])[0] @ r,
+                cv2.Rodrigues(axes[1] * p[3] + axes[2] * p[4])[0] @ t)
 
     k_inv = np.linalg.inv(k)
     ones = np.ones(len(x1))
     y1, y2 = np.c_[x1, ones] @ k_inv.T, np.c_[x2, ones] @ k_inv.T
 
     def cost(p):
-        return np.r_[_ray_residual(k_inv, *pose(p), y1, y2),
+        # Only the matches are robust: a robust loss on the prior would let
+        # outliers drag unobservable directions far from the measured pose.
+        return np.r_[_soft_l1(_ray_residual(k_inv, *pose(p), y1, y2), robust_px),
                      np.sqrt(len(x1) * prior) * np.degrees(p) / sigma]
 
-    result = least_squares(cost, np.zeros(5), loss="soft_l1", f_scale=0.5)
-    return pose(result.x)
+    return pose(least_squares(cost, np.zeros(5)).x)
 
 
 def triangulate(k, r, t, flow):

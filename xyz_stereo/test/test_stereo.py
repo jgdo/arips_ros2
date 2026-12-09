@@ -61,7 +61,7 @@ def test_wrong_measured_rotation_is_corrected():
     r = rotation(0.01, -0.02, 0.015)
     t = -r @ np.array([0.03, 0.0, 0.0])
     first, second = scene(r, t)
-    measured = rotation(0.0, 0.006, -0.012) @ r  # about 0.8 deg off
+    measured = rotation(0.006, 0.0, -0.012) @ r  # about 0.8 deg off, none about the pan axis y
 
     fixed = reconstruct(first, second, K, measured, t, method="flow")
     kept = reconstruct(first, second, K, measured, t, method="flow", refine_pose_from_images=False)
@@ -80,11 +80,28 @@ def test_refine_pose_keeps_unobservable_parts_and_baseline_length():
     x2 = (points @ r.T + t) @ K.T
     x1, x2 = x1[:, :2] / x1[:, 2:], x2[:, :2] / x2[:, 2:]
 
-    r_fit, t_fit = refine_pose(K, rotation(0.004, -0.006, 0.008) @ r, t, x1, x2)
+    r_fit, t_fit = refine_pose(K, rotation(0.006, 0.0, 0.008) @ r, t, x1, x2)
 
     assert np.median(np.abs(epipolar_residual(K, r_fit, t_fit, x1, x2))) < 0.02
     np.testing.assert_allclose(np.linalg.norm(t_fit), np.linalg.norm(t))
     assert np.degrees(np.linalg.norm(cv2.Rodrigues(r_fit @ r.T)[0])) < 0.2
+
+
+def test_refine_pose_keeps_the_measured_pan():
+    # Matches barely observe a rotation about the image axis perpendicular to the
+    # baseline, but it sets the depth scale: it must not follow image noise.
+    rng = np.random.default_rng(5)
+    points = np.c_[rng.uniform(-0.1, 0.1, (500, 2)), rng.uniform(0.15, 0.4, 500)]
+    r, t = np.eye(3), np.array([-0.05, 0.0, 0.0])
+    x1 = points @ K.T
+    x2 = (points @ r.T + t) @ K.T
+    x1, x2 = x1[:, :2] / x1[:, 2:], x2[:, :2] / x2[:, 2:]
+    x2 += rng.normal(0, 0.3, x2.shape)
+
+    r_fit, _ = refine_pose(K, rotation(0.0, 0.003, 0.0), t, x1, x2)
+
+    pan = cv2.Rodrigues(r_fit)[0].ravel()[1]
+    assert abs(pan - 0.003) < 0.0003
 
 
 def test_rectification_puts_matches_on_one_row():

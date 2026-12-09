@@ -4,9 +4,10 @@
 # Usage: src/arips_ros2/object_grasping/scripts/setup_models.sh [models_dir]
 #   models_dir defaults to /home/rosuser/colcon_ws/models (outside git).
 #
-# - Python packages (torch CUDA 13.0, transformers, gdown, ...) are installed with uv into the
-#   user site of /usr/bin/python3.14 (~/.local). Packages the system Python already provides
-#   (numpy, opencv, setuptools, pyyaml, ...) are excluded so ROS tooling keeps its apt versions.
+# - Python packages (torch CUDA 13.0, transformers, gdown, ...) are installed with uv into
+#   /home/rosuser/colcon_ws/.venv (created with --system-site-packages on /usr/bin/python3.14).
+#   Packages the system Python already provides (numpy, opencv, setuptools, pyyaml, ...) are
+#   excluded so ROS tooling keeps its apt versions.
 # - SAM3-LiteText (vil-uob/sam3-litetext-s0) is prefetched into the Hugging Face cache.
 # - The GraspCNN state dict (Zainulabedin1/cornell-grasp-detection) is prefetched as well.
 # - The RGB-only GR-ConvNet3 checkpoints released with Grasp-Anything (trained on Grasp-Anything,
@@ -19,7 +20,9 @@
 # The script is idempotent: finished steps are skipped when re-run.
 set -euo pipefail
 
-PYTHON=/usr/bin/python3.14
+SYSTEM_PYTHON=/usr/bin/python3.14
+VENV_DIR=/home/rosuser/colcon_ws/.venv
+PYTHON="$VENV_DIR/bin/python"
 MODELS_DIR=${1:-/home/rosuser/colcon_ws/models}
 CCMP_DIR="$MODELS_DIR/ccmp"
 CCMP_REPO=https://github.com/shannany0606/CCMP.git
@@ -35,25 +38,31 @@ GRCONVNET_DRIVE_ID=1OXVFXqv0rgxiVLz89tnSj0Xb-20ZJ4fH
 GRCONVNET_DATASETS="grasp_anything jacquard cornell"
 
 echo "== Python packages"
+if [ ! -x "$PYTHON" ]; then
+    uv venv --python "$SYSTEM_PYTHON" --system-site-packages --prompt colcon_ws "$VENV_DIR"
+fi
 EXCLUDES=$(mktemp)
 trap 'rm -f "$EXCLUDES"' EXIT
-"$PYTHON" - "$EXCLUDES" <<'EOF'
+"$SYSTEM_PYTHON" - "$EXCLUDES" <<'EOF'
 import importlib.metadata as md
 import re
 import site
 import sys
 
 user_site = site.getusersitepackages()
-names = {'numpy', 'opencv-python', 'opencv-python-headless', 'opencv-contrib-python'}
+allow_in_venv = {'colcon-core', 'protobuf'}
+names = {'numpy', 'opencv-python', 'opencv-python-headless', 'opencv-contrib-python', 'onnxruntime'}
 for dist in md.distributions():
     name = dist.metadata.get('Name') if dist.metadata else None
     if name and not str(getattr(dist, '_path', '')).startswith(user_site):
-        names.add(re.sub(r'[-_.]+', '-', name.lower()))
+        norm = re.sub(r'[-_.]+', '-', name.lower())
+        if norm not in allow_in_venv:
+            names.add(norm)
 open(sys.argv[1], 'w').write('\n'.join(sorted(names)) + '\n')
 EOF
-uv pip install --python "$PYTHON" --prefix "$HOME/.local" --break-system-packages \
+uv pip install --python "$PYTHON" \
     --torch-backend cu130 --excludes "$EXCLUDES" \
-    torch torchvision "transformers>=5.6" accelerate huggingface_hub gdown
+    torch torchvision "transformers>=5.6" kernels accelerate huggingface_hub gdown
 
 echo "== SAM3-LiteText ($SAM3_MODEL)"
 "$PYTHON" -c "from huggingface_hub import snapshot_download; print(snapshot_download('$SAM3_MODEL'))"

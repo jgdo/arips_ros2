@@ -1,16 +1,19 @@
 """ROS 2 adapter for motion stereo from a single calibrated, moving camera."""
 
+import math
 import time
 import warnings
 from array import array
+from threading import Condition
 
 import cv2
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge, CvBridgeError
 from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
@@ -100,6 +103,7 @@ class StereoCloudNode(Node):
             "camera_info": "camera_info",
             "base_frame": "base_link",
             "cloud_topic": "points",
+            "image_timeout": 2.0,
             "tf_timeout": 1.0,
             "rectified": True,
             "method": "s2m2",
@@ -118,6 +122,9 @@ class StereoCloudNode(Node):
             for key, value in defaults.items()
         }
         self.base_frame = config["base_frame"]
+        self.image_timeout = config["image_timeout"]
+        if not math.isfinite(self.image_timeout) or self.image_timeout <= 0.0:
+            raise ValueError("image_timeout must be finite and positive")
         self.tf_timeout = Duration(seconds=config["tf_timeout"])
         self.rectified = config["rectified"]
         self.method = config["method"]
@@ -166,27 +173,50 @@ class StereoCloudNode(Node):
         # receiving TF while service callbacks block on the main executor.
         self.listener = TransformListener(self.tf, None, spin_thread=True)
         self.cloud = self.create_publisher(PointCloud2, config["cloud_topic"], qos_profile_sensor_data)
+        self.image_ready = Condition()
         self.latest_image = None
         self.latest_info = None
-        self.create_subscription(Image, config["image"], self.on_image, qos_profile_sensor_data)
+        self.create_subscription(
+            Image, config["image"], self.on_image, qos_profile_sensor_data,
+        )
         self.create_subscription(
             CameraInfo, config["camera_info"], self.on_info, qos_profile_sensor_data,
         )
         self.first = None
         self.second = None
-        self.create_service(Empty, "trigger_first", self.on_trigger_first)
-        self.create_service(Empty, "trigger_second", self.on_trigger_second)
+        # Serialize triggers without blocking image, CameraInfo or clock callbacks.
+        self.trigger_callbacks = MutuallyExclusiveCallbackGroup()
+        self.create_service(
+            Empty, "trigger_first", self.on_trigger_first, callback_group=self.trigger_callbacks,
+        )
+        self.create_service(
+            Empty, "trigger_second", self.on_trigger_second, callback_group=self.trigger_callbacks,
+        )
 
     def on_image(self, msg):
-        self.latest_image = msg
+        with self.image_ready:
+            self.latest_image = msg
+            self.image_ready.notify()
 
     def on_info(self, msg):
-        self.latest_info = msg
+        with self.image_ready:
+            self.latest_info = msg
+            self.image_ready.notify()
 
-    def capture(self):
-        image, info = self.latest_image, self.latest_info
-        if image is None or info is None:
-            raise ValueError("No image and camera_info received yet")
+    def capture(self, trigger_stamp):
+        def have_fresh_image():
+            return (self.latest_image is not None
+                    and Time.from_msg(self.latest_image.header.stamp) >= trigger_stamp)
+
+        with self.image_ready:
+            if not self.image_ready.wait_for(
+                lambda: have_fresh_image() and self.latest_info is not None,
+                timeout=self.image_timeout,
+            ):
+                if not have_fresh_image():
+                    raise ValueError(f"No image stamped at or after the trigger within {self.image_timeout:g} s")
+                raise ValueError(f"No CameraInfo received within {self.image_timeout:g} s")
+            image, info = self.latest_image, self.latest_info
         k, d = _calibration(image, info, self.rectified)
         tf = self.tf.lookup_transform(
             self.base_frame, image.header.frame_id, Time.from_msg(image.header.stamp),
@@ -200,8 +230,9 @@ class StereoCloudNode(Node):
         )
 
     def on_trigger_first(self, request, response):
+        trigger_stamp = self.get_clock().now()
         try:
-            capture = self.capture()
+            capture = self.capture(trigger_stamp)
         except (TransformException, CvBridgeError, ValueError) as exc:
             self.get_logger().error(f"Cannot capture first image: {exc}")
             return response
@@ -210,11 +241,12 @@ class StereoCloudNode(Node):
         return response
 
     def on_trigger_second(self, request, response):
+        trigger_stamp = self.get_clock().now()
         if self.first is None:
             self.get_logger().error("Cannot capture second image: trigger_first first")
             return response
         try:
-            capture = self.capture()
+            capture = self.capture(trigger_stamp)
         except (TransformException, CvBridgeError, ValueError) as exc:
             self.get_logger().error(f"Cannot capture second image: {exc}")
             return response
@@ -251,6 +283,6 @@ def main(args=None):
     rclpy.init(args=args)
     node = StereoCloudNode()
     try:
-        rclpy.spin(node)
+        rclpy.spin(node, executor=MultiThreadedExecutor(num_threads=2))
     except (KeyboardInterrupt, ExternalShutdownException):
         pass

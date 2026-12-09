@@ -12,11 +12,15 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from action_msgs.msg import GoalStatus
+from arips_object_grasping_msgs.srv import DetectObject, MatchCorrespondence
 from cv_bridge import CvBridge
 from geometry_msgs.msg import PoseStamped
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
-from moveit_msgs.srv import GetPositionIK
+from moveit_msgs.srv import GetPositionIK, GetStateValidity
+from rcl_interfaces.msg import ParameterType
+from rcl_interfaces.srv import GetParameters
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
@@ -28,7 +32,11 @@ from std_msgs.msg import Float64MultiArray, String
 from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from object_grasping.correspondence import Correspondence
 from object_grasping.geometry import quaternion_to_matrix
+from object_grasping.msg_utils import image_msg_to_mask, mask_to_image_msg, rgb_to_image_msg
+from object_grasping.scara_ik import ScaraKinematics, elbow_sign_of
+from object_grasping.segmentation import Segmentation
 
 
 class RosError(Exception):
@@ -37,6 +45,44 @@ class RosError(Exception):
 
 class IkError(RosError):
     pass
+
+
+class StopRequested(Exception):
+    pass
+
+
+class StopToken:
+    """One job's stop request, serialized with dispatch of new motion commands."""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+
+    def request(self):
+        with self._lock:
+            self._event.set()
+
+    @property
+    def requested(self):
+        return self._event.is_set()
+
+    def check(self):
+        if self.requested:
+            raise StopRequested('Stopped')
+
+    def wait(self, seconds):
+        if self._event.wait(seconds):
+            self.check()
+
+    def dispatch(self, command, *args):
+        with self._lock:
+            self.check()
+            return command(*args)
+
+
+def check_stop(stop):
+    if stop is not None:
+        stop.check()
 
 
 @dataclass
@@ -126,7 +172,7 @@ class GraspNode(Node):
             ('stereo_second_service', '/trigger_second'),
             ('stereo_cloud_topic', '/stereo/points'),
             # first stereo view: pre-grasp shifted along the tool y axis
-            ('stereo_offset', 0.03),
+            ('stereo_offset', 0.05),
             ('stereo_timeout_s', 3.0),
             # pause between reaching a stereo view and calling its trigger service
             ('stereo_settle_s', 1.0),
@@ -142,10 +188,14 @@ class GraspNode(Node):
             ('base_frame', 'base_link'),
             ('tool_frame', 'tool0'),
             ('move_group_action', '/move_action'),
+            ('move_group_node', '/move_group'),
             ('compute_ik_service', '/compute_ik'),
+            ('state_validity_service', '/check_state_validity'),
+            ('urdf_topic', '/robot_description'),
             ('srdf_topic', '/robot_description_semantic'),
             ('planning_group', 'arm'),
             ('arm_joints', ['joint_slider', 'joint_2', 'joint_3', 'joint_4']),
+            ('elbow_joint', 'joint_3'),
             ('reset_state', 'door_grasp_folded'),
             ('reset_slider', 0.86),
             ('slider_joint', 'joint_slider'),
@@ -163,10 +213,10 @@ class GraspNode(Node):
             ('wrist_timeout_s', 3.0),
             ('z_percentile', 95.0),
             ('pregrasp_offset', 0.10),
-            ('sam3_model', 'vil-uob/sam3-litetext-s0'),
-            ('sam3_threshold', 0.4),
-            ('ccmp_path', '/home/rosuser/colcon_ws/models/ccmp'),
-            ('ccmp_ttt_iters', 0),
+            ('detect_object_service', '/detect_object'),
+            ('match_correspondence_service', '/match_correspondence'),
+            ('detect_timeout_s', 30.0),
+            ('correspondence_timeout_s', 60.0),
             ('grasp_cnn_repo', 'Zainulabedin1/cornell-grasp-detection'),
             ('grasp_cnn_revision', '2244a04871ea83ed99566d5167c35e96f9670028'),
             ('grconvnet_dir', '/home/rosuser/colcon_ws/models/grconvnet_rgb'),
@@ -185,6 +235,13 @@ class GraspNode(Node):
         self._camera_info = None
         self._wrist_info = None
         self._srdf_states = {}
+        self._urdf_xml = None
+        self._urdf_event = threading.Event()
+        self._scara = None
+        self._scara_loaded = False
+        self._scara_lock = threading.Lock()
+        self._joint_lock = threading.Condition()
+        self._joint_positions = {}
         self._claw = (None, 0.0)  # (position, time.monotonic() of the joint state)
 
         self.create_subscription(CompressedImage, self.p('kinect_image_topic'), self.kinect.put,
@@ -199,6 +256,10 @@ class GraspNode(Node):
                                  callback_group=self._cb)
         self.claw_pub = self.create_publisher(Float64MultiArray, self.p('claw_command_topic'), 1)
         self.create_subscription(
+            String, self.p('urdf_topic'), self._on_urdf,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+            callback_group=self._cb)
+        self.create_subscription(
             String, self.p('srdf_topic'), self._on_srdf,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
             callback_group=self._cb)
@@ -212,10 +273,19 @@ class GraspNode(Node):
         self._stereo_clients = [
             self.create_client(Empty, self.p(name), callback_group=self._cb)
             for name in ('stereo_first_service', 'stereo_second_service')]
+        self._detect_client = self.create_client(
+            DetectObject, self.p('detect_object_service'), callback_group=self._cb)
+        self._correspondence_client = self.create_client(
+            MatchCorrespondence, self.p('match_correspondence_service'), callback_group=self._cb)
         self._move_client = ActionClient(self, MoveGroup, self.p('move_group_action'),
                                          callback_group=self._cb)
         self._ik_client = self.create_client(GetPositionIK, self.p('compute_ik_service'),
                                              callback_group=self._cb)
+        self._validity_client = self.create_client(
+            GetStateValidity, self.p('state_validity_service'), callback_group=self._cb)
+        self._move_group_params_client = self.create_client(
+            GetParameters, f'{self.p("move_group_node").rstrip("/")}/get_parameters',
+            callback_group=self._cb)
 
     # ---- inputs -------------------------------------------------------------------------
 
@@ -226,9 +296,21 @@ class GraspNode(Node):
         self._wrist_info = msg
 
     def _on_joint_states(self, msg):
+        now = time.monotonic()
+        with self._joint_lock:
+            for name, pos in zip(msg.name, msg.position):
+                self._joint_positions[name] = float(pos)
+            self._joint_lock.notify_all()
         joint = self.p('claw_joint')
         if joint in msg.name:
-            self._claw = (msg.position[msg.name.index(joint)], time.monotonic())
+            self._claw = (msg.position[msg.name.index(joint)], now)
+
+    def _on_urdf(self, msg):
+        with self._scara_lock:
+            self._urdf_xml = msg.data
+            self._scara = None
+            self._scara_loaded = False
+        self._urdf_event.set()
 
     def _on_srdf(self, msg):
         try:
@@ -323,6 +405,72 @@ class GraspNode(Node):
             raise RosError(f'No wrist image on {self.p("wrist_image_topic")}')
         return frame
 
+    # ---- vision services ----------------------------------------------------------------
+
+    def detect_object(self, image_rgb, prompt, stop=None):
+        """Call the detection service and return a Segmentation."""
+        check_stop(stop)
+        if not self._detect_client.wait_for_service(timeout_sec=self.p('server_wait_timeout_s')):
+            raise RosError(
+                f'Detection service {self._detect_client.srv_name} not available '
+                '(is object_grasping detection_node running?)')
+        request = DetectObject.Request()
+        request.image = rgb_to_image_msg(image_rgb)
+        request.prompt = prompt
+        check_stop(stop)
+        future = self._detect_client.call_async(request)
+        self._wait_for_vision(future, 'detect_timeout_s', self._detect_client, stop)
+        response = future.result()
+        if not response.success:
+            raise RosError(response.error_message or 'Object detection service failed')
+        h, w = image_rgb.shape[:2]
+        if not response.found or not response.detections:
+            return Segmentation(
+                masks=np.zeros((0, h, w), dtype=bool),
+                scores=np.zeros(0, dtype=np.float32),
+                boxes=np.zeros((0, 4), dtype=np.float32),
+            )
+        masks = np.stack([image_msg_to_mask(det.mask) for det in response.detections], axis=0)
+        scores = np.array([det.score for det in response.detections], dtype=np.float32)
+        boxes = np.array(
+            [[det.bbox.x_min, det.bbox.y_min, det.bbox.x_max, det.bbox.y_max]
+             for det in response.detections],
+            dtype=np.float32,
+        )
+        return Segmentation(masks=masks, scores=scores, boxes=boxes)
+
+    def match_correspondence(self, source_rgb, source_mask, target_rgb, stop=None):
+        """Call the correspondence service and return a Correspondence."""
+        check_stop(stop)
+        if not self._correspondence_client.wait_for_service(
+                timeout_sec=self.p('server_wait_timeout_s')):
+            raise RosError(
+                f'Correspondence service {self._correspondence_client.srv_name} not available '
+                '(is object_grasping correspondence_node running?)')
+        request = MatchCorrespondence.Request()
+        request.source_image = rgb_to_image_msg(source_rgb)
+        request.source_mask = mask_to_image_msg(source_mask)
+        request.target_image = rgb_to_image_msg(target_rgb)
+        check_stop(stop)
+        future = self._correspondence_client.call_async(request)
+        self._wait_for_vision(future, 'correspondence_timeout_s', self._correspondence_client, stop)
+        response = future.result()
+        if not response.success:
+            raise RosError(response.error_message or 'Correspondence service failed')
+        target_mask = image_msg_to_mask(response.target_mask)
+        return Correspondence(
+            mask=target_mask,
+            probability=None,
+            visibility=float(response.visibility),
+        )
+
+    def _wait_for_vision(self, future, timeout_param, client, stop):
+        try:
+            self._wait(future, self.p(timeout_param), f'calling {client.srv_name}', stop=stop)
+        except StopRequested:
+            future.cancel()  # Stop waiting locally; a ROS service has no remote cancel.
+            raise
+
     # ---- outputs ------------------------------------------------------------------------
 
     def tool_yaw(self):
@@ -350,20 +498,163 @@ class GraspNode(Node):
 
     # ---- arm ----------------------------------------------------------------------------
 
+    def elbow_position(self, wait_timeout=1.0):
+        """Current position of elbow_joint from /joint_states, waiting briefly if needed."""
+        elbow = self.p('elbow_joint')
+        deadline = time.monotonic() + wait_timeout
+        with self._joint_lock:
+            while elbow not in self._joint_positions:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return None
+                self._joint_lock.wait(remaining)
+            return self._joint_positions[elbow]
+
+    def elbow_sign(self, wait_timeout=1.0):
+        """Current SCARA elbow branch (+1 for elbow >= 0, -1 for elbow < 0)."""
+        pos = self.elbow_position(wait_timeout=wait_timeout)
+        if pos is None:
+            self.get_logger().warning(
+                f'No {self.p("elbow_joint")} state on /joint_states; assuming positive elbow')
+            return 1
+        return elbow_sign_of(pos)
+
+    def _load_moveit_joint_limits(self):
+        """Query MoveIt joint_limits.yaml position overrides from move_group, if available."""
+        if not self._move_group_params_client.wait_for_service(timeout_sec=1.0):
+            return {}
+        overrides = {}
+        # Query per joint: rclcpp's get_parameters returns [] if any requested name is undeclared.
+        for joint in self.p('arm_joints'):
+            prefix = f'robot_description_planning.joint_limits.{joint}'
+            names = [
+                f'{prefix}.has_position_limits',
+                f'{prefix}.min_position',
+                f'{prefix}.max_position',
+            ]
+            future = self._move_group_params_client.call_async(GetParameters.Request(names=names))
+            try:
+                self._wait(future, 2.0, f'reading MoveIt joint limits for {joint}')
+            except RosError as error:
+                self.get_logger().warning(f'Could not read MoveIt joint limits: {error}')
+                continue
+            values = future.result().values
+            if len(values) != 3:
+                continue
+            has_lim, min_val, max_val = values
+            has_bounds = (
+                has_lim.type == ParameterType.PARAMETER_BOOL,
+                has_lim.bool_value,
+                min_val.type == ParameterType.PARAMETER_DOUBLE,
+                max_val.type == ParameterType.PARAMETER_DOUBLE,
+            )
+            if all(has_bounds):
+                overrides[joint] = (min_val.double_value, max_val.double_value)
+        return overrides
+
+    def _get_scara(self):
+        """Lazily parse ScaraKinematics from /robot_description + MoveIt joint limits."""
+        with self._scara_lock:
+            if self._scara_loaded:
+                return self._scara
+        if not self._urdf_event.wait(timeout=1.0):
+            return None
+        with self._scara_lock:
+            if self._scara_loaded:
+                return self._scara
+            urdf_xml = self._urdf_xml
+        if not urdf_xml:
+            return None
+        overrides = self._load_moveit_joint_limits()
+        try:
+            scara = ScaraKinematics.from_urdf(
+                urdf_xml,
+                self.p('base_frame'),
+                self.p('tool_frame'),
+                self.p('arm_joints'),
+                limit_overrides=overrides,
+            )
+        except (ET.ParseError, ValueError) as error:
+            self.get_logger().warning(
+                f'Analytical SCARA IK disabled ({error}); falling back to MoveIt /compute_ik')
+            scara = None
+        else:
+            self.get_logger().info(
+                f'Loaded analytical SCARA IK ({scara.joint_names}); limits={scara.limits}')
+        with self._scara_lock:
+            self._scara = scara
+            self._scara_loaded = True
+            return self._scara
+
+    def check_state_validity(self, joints):
+        """Return True if the arm joint configuration is collision-free in MoveIt."""
+        if not self._validity_client.wait_for_service(
+                timeout_sec=self.p('server_wait_timeout_s')):
+            raise RosError(
+                f'State validity service {self.p("state_validity_service")} not available')
+        request = GetStateValidity.Request()
+        request.group_name = self.p('planning_group')
+        request.robot_state.is_diff = True
+        request.robot_state.joint_state.name = list(joints.keys())
+        request.robot_state.joint_state.position = [float(v) for v in joints.values()]
+        future = self._validity_client.call_async(request)
+        self._wait(future, self.p('server_wait_timeout_s'), 'checking state validity')
+        return bool(future.result().valid)
+
     def _joint_constraints(self, joints):
         constraints = Constraints()
         tol = self.p('joint_goal_tolerance')
         for joint_name, position in joints.items():
             joint = JointConstraint()
             joint.joint_name = joint_name
-            joint.position = position
+            joint.position = float(position)
             joint.tolerance_above = joint.tolerance_below = tol
             joint.weight = 1.0
             constraints.joint_constraints.append(joint)
         return constraints
 
-    def compute_ik(self, pose_stamped):
-        """Solve IK for tool_frame at pose_stamped; return {joint_name: position} for arm."""
+    def _elbow_sign_constraint(self, elbow_sign, current_elbow=None, margin=0.02):
+        """JointConstraint locking elbow_joint to one side of 0 (positive or negative branch)."""
+        scara = self._get_scara()
+        lower, upper = scara.elbow_limits if scara is not None else (-math.pi, math.pi)
+        if elbow_sign > 0:
+            lo = 0.0
+            if current_elbow is not None and -0.05 <= current_elbow < 0.0:
+                lo = current_elbow - margin
+            hi = upper + margin
+        else:
+            lo = lower - margin
+            hi = 0.0
+            if current_elbow is not None and 0.0 < current_elbow <= 0.05:
+                hi = current_elbow + margin
+        mid = 0.5 * (lo + hi)
+        half = 0.5 * (hi - lo)
+        joint = JointConstraint()
+        joint.joint_name = self.p('elbow_joint')
+        joint.position = float(mid)
+        joint.tolerance_below = float(half)
+        joint.tolerance_above = float(half)
+        joint.weight = 1.0
+        constraints = Constraints()
+        constraints.joint_constraints.append(joint)
+        return constraints
+
+    def _pose_in_base(self, pose_stamped):
+        """Return (xyz, rotation_3x3) of pose_stamped in base_frame."""
+        pos = pose_stamped.pose.position
+        ori = pose_stamped.pose.orientation
+        xyz = np.array([pos.x, pos.y, pos.z], dtype=np.float64)
+        rot = quaternion_to_matrix(ori.x, ori.y, ori.z, ori.w)
+        frame = pose_stamped.header.frame_id
+        base_frame = self.p('base_frame')
+        if frame and frame != base_frame:
+            r_tf, t_tf = self.lookup(base_frame, frame)
+            xyz = r_tf @ xyz + t_tf
+            rot = r_tf @ rot
+        return xyz, rot
+
+    def _compute_ik_moveit(self, pose_stamped, elbow_sign=None):
+        """Fallback MoveIt /compute_ik call, optionally constrained to one elbow sign."""
         if not self._ik_client.wait_for_service(timeout_sec=self.p('server_wait_timeout_s')):
             raise RosError(f'IK service {self.p("compute_ik_service")} not available')
         request = GetPositionIK.Request()
@@ -372,6 +663,10 @@ class GraspNode(Node):
         request.ik_request.robot_state.is_diff = True
         request.ik_request.pose_stamped = pose_stamped
         request.ik_request.avoid_collisions = True
+        if elbow_sign is not None:
+            request.ik_request.robot_state.joint_state.name = [self.p('elbow_joint')]
+            request.ik_request.robot_state.joint_state.position = [1.0 if elbow_sign > 0 else -1.0]
+            request.ik_request.constraints = self._elbow_sign_constraint(elbow_sign)
         future = self._ik_client.call_async(request)
         self._wait(future, self.p('server_wait_timeout_s'), 'computing IK')
         response = future.result()
@@ -387,31 +682,104 @@ class GraspNode(Node):
             raise RosError(f'IK solution missing joints: {", ".join(sorted(missing))}')
         return joints
 
-    def set_claw(self, position, tolerance=0.02, still_s=0.4):
+    def compute_ik_branches(self, pose_stamped):
+        """Solve all valid, collision-free SCARA elbow branches for pose_stamped.
+
+        Returns {elbow_sign: {joint_name: position}} with keys in {+1, -1}.
+        """
+        scara = self._get_scara()
+        if scara is not None and self._validity_client.wait_for_service(timeout_sec=1.0):
+            xyz, rot = self._pose_in_base(pose_stamped)
+            candidates = scara.solve_all(xyz, rot)
+            valid = {}
+            checked_straight = None
+            for sign, joints in candidates.items():
+                if abs(joints[scara.elbow_joint]) <= 1e-6:
+                    if checked_straight is None:
+                        checked_straight = self.check_state_validity(joints)
+                    is_valid = checked_straight
+                else:
+                    is_valid = self.check_state_validity(joints)
+                if is_valid:
+                    valid[sign] = joints
+            return valid
+
+        elbow = self.p('elbow_joint')
+        valid = {}
+        for sign in (1, -1):
+            try:
+                joints = self._compute_ik_moveit(pose_stamped, elbow_sign=sign)
+            except IkError:
+                continue
+            q3 = joints[elbow]
+            if abs(q3) <= 1e-6:
+                valid[1] = joints
+                valid[-1] = dict(joints)
+            elif elbow_sign_of(q3) == sign:
+                valid[sign] = joints
+        return valid
+
+    def compute_ik(self, pose_stamped, elbow_sign=None):
+        """Solve IK for tool_frame at pose_stamped; return {joint_name: position} for arm.
+
+        When elbow_sign is None, prefers the robot's current elbow configuration and falls
+        back to the flipped branch only if the current branch cannot reach the pose.
+        """
+        branches = self.compute_ik_branches(pose_stamped)
+        if elbow_sign is not None:
+            if elbow_sign in branches:
+                return branches[elbow_sign]
+            side = 'positive' if elbow_sign > 0 else 'negative'
+            raise IkError(f'No valid IK solution with {self.p("elbow_joint")} {side}')
+        start_sign = self.elbow_sign()
+        for sign in (start_sign, -start_sign):
+            if sign in branches:
+                return branches[sign]
+        raise IkError('No valid IK solution (unreachable, joint limits, or collision)')
+
+    def set_claw(self, position, tolerance=0.02, still_s=0.4, stop=None):
         """Command the claw and wait until it reaches position or stops moving (blocked by
         an object); returns the final claw position."""
         if self.claw_pub.get_subscription_count() == 0:
             raise RosError(f'Nobody listens on {self.p("claw_command_topic")}')
         start = time.monotonic()
-        self.claw_pub.publish(Float64MultiArray(data=[float(position)]))
+        command = Float64MultiArray(data=[float(position)])
+        if stop is None:
+            self.claw_pub.publish(command)
+        else:
+            stop.dispatch(self.claw_pub.publish, command)
         deadline = start + self.p('claw_timeout_s')
         last, last_change = None, start
-        while time.monotonic() < deadline:
+        try:
+            while time.monotonic() < deadline:
+                check_stop(stop)
+                current, stamp = self._claw
+                if current is not None and stamp > start:
+                    if abs(current - position) <= tolerance:
+                        return current
+                    if last is None or abs(current - last) > 0.005:
+                        last, last_change = current, time.monotonic()
+                    elif time.monotonic() - last_change > still_s:
+                        return current
+                time.sleep(0.02)
+            check_stop(stop)
+        except StopRequested as error:
             current, stamp = self._claw
-            if current is not None and stamp > start:
-                if abs(current - position) <= tolerance:
-                    return current
-                if last is None or abs(current - last) > 0.005:
-                    last, last_change = current, time.monotonic()
-                elif time.monotonic() - last_change > still_s:
-                    return current
-            time.sleep(0.02)
+            fresh_state = current is not None and time.monotonic() - stamp <= 1.0
+            if not fresh_state or not self.claw_pub.get_subscription_count():
+                raise StopRequested(
+                    'Claw stop unconfirmed: no fresh joint state or controller') from error
+            try:
+                self.claw_pub.publish(Float64MultiArray(data=[float(current)]))
+            except Exception as hold_error:
+                raise StopRequested(f'Claw stop unconfirmed: {hold_error}') from hold_error
+            raise
         current, _ = self._claw
         if current is None:
             raise RosError(f'No {self.p("claw_joint")} position on /joint_states')
         return current
 
-    def move_reset(self):
+    def move_reset(self, stop=None):
         name = self.p('reset_state')
         if name not in self._srdf_states:
             raise RosError(f'SRDF group state "{name}" unknown (is move_group running?)')
@@ -419,24 +787,39 @@ class GraspNode(Node):
         joints = dict(joints)
         joints[self.p('slider_joint')] = self.p('reset_slider')
         self._move(group, self._joint_constraints(joints),
-                   f'{name} (slider {self.p("reset_slider"):.3f})')
+                   f'{name} (slider {self.p("reset_slider"):.3f})', stop=stop)
 
     def tool_pose(self, xyz, yaw):
         """PoseStamped of the tool at xyz with z down, rotated by yaw."""
         return self._pose(xyz, tool_down_quaternion(yaw))
 
-    def move_tool_to(self, xyz, yaw):
+    def move_joints(self, joints, what, elbow_sign=None, stop=None):
+        """Move the arm to a precomputed joint target, optionally keeping elbow_joint sign."""
+        check_stop(stop)
+        path_constraints = None
+        if elbow_sign is not None:
+            path_constraints = self._elbow_sign_constraint(
+                elbow_sign, current_elbow=self.elbow_position(wait_timeout=0.2))
+        self._move(self.p('planning_group'), self._joint_constraints(joints), what,
+                   path_constraints=path_constraints, stop=stop)
+
+    def move_tool_to(self, xyz, yaw, elbow_sign=None):
         """Solve direct IK for tool_frame at (xyz, yaw) with z down and move the arm there."""
         link = self.p('tool_frame')
-        joints = self.compute_ik(self.tool_pose(xyz, yaw))
-        self._move(self.p('planning_group'), self._joint_constraints(joints),
-                   f'{link} at ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})')
+        joints = self.compute_ik(self.tool_pose(xyz, yaw), elbow_sign=elbow_sign)
+        self.move_joints(
+            joints,
+            f'{link} at ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})',
+            elbow_sign=elbow_sign,
+        )
 
-    def _move(self, group, constraints, what):
+    def _move(self, group, constraints, what, path_constraints=None, stop=None):
         goal = MoveGroup.Goal()
         goal.request.group_name = group
         goal.request.start_state.is_diff = True
         goal.request.goal_constraints.append(constraints)
+        if path_constraints is not None:
+            goal.request.path_constraints = path_constraints
         goal.request.num_planning_attempts = self.p('planning_attempts')
         goal.request.allowed_planning_time = self.p('planning_time_s')
         goal.request.max_velocity_scaling_factor = self.p('max_velocity_scaling')
@@ -445,16 +828,43 @@ class GraspNode(Node):
         goal.planning_options.planning_scene_diff.is_diff = True
         goal.planning_options.planning_scene_diff.robot_state.is_diff = True
 
-        if not self._move_client.wait_for_server(timeout_sec=self.p('server_wait_timeout_s')):
+        check_stop(stop)
+        server_timeout = self.p('server_wait_timeout_s')
+        available = self._move_client.wait_for_server(timeout_sec=server_timeout)
+        check_stop(stop)
+        if not available:
             raise RosError(f'MoveIt action {self.p("move_group_action")} not available')
-        send_future = self._move_client.send_goal_async(goal)
-        self._wait(send_future, self.p('server_wait_timeout_s'), f'sending the goal for {what}')
+        send_goal = self._move_client.send_goal_async
+        send_future = send_goal(goal) if stop is None else stop.dispatch(send_goal, goal)
+        # A stop before the goal response still needs the handle to cancel that specific goal.
+        try:
+            self._wait(send_future, server_timeout, f'sending the goal for {what}')
+        except RosError as error:
+            send_future.add_done_callback(self._cancel_late_goal)
+            detail = f'{error}; goal state unknown, will cancel if accepted'
+            if stop is not None and stop.requested:
+                raise StopRequested(f'Arm stop unconfirmed: {detail}') from error
+            raise RosError(detail) from error
         handle = send_future.result()
         if not handle.accepted:
+            check_stop(stop)
             raise RosError(f'MoveIt rejected the goal for {what}')
         result_future = handle.get_result_async()
         try:
-            self._wait(result_future, self.p('execution_timeout_s'), f'moving to {what}')
+            self._wait(result_future, self.p('execution_timeout_s'), f'moving to {what}',
+                       stop=stop)
+        except StopRequested:
+            try:
+                if not result_future.done():
+                    handle.cancel_goal_async()
+                    self._wait(result_future, server_timeout, 'waiting for MoveIt to stop')
+                status = result_future.result().status
+                if status not in (GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_ABORTED,
+                                  GoalStatus.STATUS_SUCCEEDED):
+                    raise RosError(f'MoveIt returned non-terminal goal status {status}')
+            except Exception as error:
+                raise StopRequested(f'Arm stop unconfirmed: {error}') from error
+            raise
         except RosError:
             handle.cancel_goal_async()
             raise
@@ -464,10 +874,20 @@ class GraspNode(Node):
             raise RosError(f'Moving to {what} failed (MoveIt error code {error.val}{detail})')
         self.get_logger().info(f'Reached {what}')
 
+    def _cancel_late_goal(self, future):
+        try:
+            handle = future.result()
+            if handle is not None and handle.accepted:
+                handle.cancel_goal_async()
+        except Exception as error:
+            self.get_logger().error(f'Could not cancel late MoveIt goal: {error}')
+
     @staticmethod
-    def _wait(future, timeout, what):
+    def _wait(future, timeout, what, stop=None):
         deadline = time.monotonic() + timeout
         while not future.done():
+            check_stop(stop)
             if time.monotonic() > deadline:
                 raise RosError(f'Timed out {what}')
             time.sleep(0.01)
+        check_stop(stop)

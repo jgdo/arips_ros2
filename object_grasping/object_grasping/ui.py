@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QComboBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QVBoxLayout, QWidget)
 
 from object_grasping.grasp_detection import GRASP_MODELS
+from object_grasping.ros_interface import StopRequested, StopToken
 
 SELECTED_COLOR = np.array([0, 255, 0], dtype=np.float32)
 OTHER_COLOR = np.array([0, 120, 255], dtype=np.float32)
@@ -149,35 +150,59 @@ class Worker(QObject):
     """Runs one blocking job at a time in a background thread and reports through signals."""
 
     progress = pyqtSignal(str)
+    stage = pyqtSignal(str, object)
     finished = pyqtSignal(str, object)  # job name, result
     failed = pyqtSignal(str, str)  # job name, error text
+    stopped = pyqtSignal(str)
+    _done = pyqtSignal(str, object, object)
 
     def __init__(self):
         super().__init__()
-        self._busy = threading.Lock()
+        self.busy = False
+        self.stopping = False
+        self._stop = None
+        self._done.connect(self._complete)
 
-    @property
-    def busy(self):
-        return self._busy.locked()
+    def request_stop(self):
+        if self._stop is None or self.stopping:
+            return False
+        self._stop.request()
+        self.stopping = True
+        return True
 
-    def run(self, name, function, *args):
-        if not self._busy.acquire(blocking=False):
+    def run(self, name, function, *args, stoppable=False, **kwargs):
+        if self.busy:
             self.progress.emit('Busy, please wait ...')
             return False
 
+        self.busy = True
+        if stoppable:
+            self._stop = StopToken()
+            kwargs['stop'] = self._stop
+
         def job():
             try:
-                result = function(*args, progress=self.progress.emit)
+                result = function(*args, progress=self.progress.emit, **kwargs)
+            except StopRequested as error:
+                self._done.emit(name, None, error)
             except Exception as error:  # report every failure in the UI
                 traceback.print_exc()
-                self.failed.emit(name, str(error) or type(error).__name__)
+                self._done.emit(name, None, error)
             else:
-                self.finished.emit(name, result)
-            finally:
-                self._busy.release()
+                self._done.emit(name, result, None)
 
         threading.Thread(target=job, daemon=True).start()
         return True
+
+    def _complete(self, name, result, error):
+        self.busy = self.stopping = False
+        self._stop = None
+        if isinstance(error, StopRequested):
+            self.stopped.emit(str(error))
+        elif error is not None:
+            self.failed.emit(name, str(error) or type(error).__name__)
+        else:
+            self.finished.emit(name, result)
 
 
 class MainWindow(QMainWindow):
@@ -198,6 +223,9 @@ class MainWindow(QMainWindow):
         self.prompt = QLineEdit()
         self.prompt.setPlaceholderText('Object prompt, e.g. "orange cube"')
         self.detect_button = QPushButton('Detect')
+        self.detect_and_pick_button = QPushButton('Detect and pick')
+        self.detect_and_pick_button.setToolTip(
+            'Detect in the latest Kinect image, then move the arm to pick the object')
         self.move_button = QPushButton('Move to pre-grasp')
         self.move_button.setEnabled(False)
         self.pick_button = QPushButton('Pick')
@@ -205,13 +233,16 @@ class MainWindow(QMainWindow):
         self.release_button = QPushButton('Release')
         self.release_button.setToolTip('Open the claw')
         self.reset_button = QPushButton('Reset arm')
+        self.stop_button = QPushButton('Stop')
+        self.stop_button.setEnabled(False)
+        self.stop_button.setToolTip('Cancel the current grasp UI operation and its motion')
         self.live_button = QPushButton('Live view')
         self.grasp_model = QComboBox()
         for name, label in GRASP_MODELS.items():
             self.grasp_model.addItem(label, name)
         self.grasp_model.setCurrentIndex(max(0, self.grasp_model.findData(pipeline.grasp_model)))
         self.grasp_model.setToolTip('Grasp detection model for the wrist image')
-        self.status = QLabel('Loading models ...')
+        self.status = QLabel('Loading grasp model ...')
         self.status.setWordWrap(True)
 
         views = QHBoxLayout()
@@ -220,9 +251,10 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         controls.addWidget(QLabel('Prompt:'))
         controls.addWidget(self.prompt, 1)
-        for button in (self.detect_button, self.move_button, self.pick_button,
+        for button in (self.detect_button, self.detect_and_pick_button,
+                       self.move_button, self.pick_button,
                        self.release_button, self.reset_button,
-                       self.live_button):
+                       self.stop_button, self.live_button):
             controls.addWidget(button)
         controls.addWidget(QLabel('Grasp model:'))
         controls.addWidget(self.grasp_model)
@@ -236,16 +268,20 @@ class MainWindow(QMainWindow):
         self.resize(1500, 650)
 
         self.worker = Worker()
-        self.worker.progress.connect(self.status.setText)
+        self.worker.progress.connect(self._on_progress)
+        self.worker.stage.connect(self._on_stage)
         self.worker.finished.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
+        self.worker.stopped.connect(self._on_stopped)
 
         self.detect_button.clicked.connect(self._detect)
+        self.detect_and_pick_button.clicked.connect(self._detect_and_pick)
         self.prompt.returnPressed.connect(self._detect)
         self.move_button.clicked.connect(self._move)
         self.pick_button.clicked.connect(self._pick)
         self.release_button.clicked.connect(self._release)
         self.reset_button.clicked.connect(self._reset)
+        self.stop_button.clicked.connect(self._stop)
         self.live_button.clicked.connect(self._live)
         self.grasp_model.currentIndexChanged.connect(self._on_grasp_model)
         self.kinect_view.crop_selected.connect(self._on_crop)
@@ -276,7 +312,7 @@ class MainWindow(QMainWindow):
         try:
             return source.latest()
         except Exception as error:
-            self.status.setText(str(error))
+            self._on_progress(str(error))
             return None
 
     def _live(self):
@@ -285,13 +321,17 @@ class MainWindow(QMainWindow):
         self.move_button.setEnabled(False)
         self.pick_button.setEnabled(False)
         self._kinect_seq = self._wrist_seq = -1
-        self.status.setText('Live view')
+        self._on_progress('Live view')
 
     # ---- actions ------------------------------------------------------------------------
 
     def _on_crop(self, crop):
         x, y, w, h = crop
-        self.status.setText(f'Crop x={x} y={y} {w}x{h}')
+        self._on_progress(f'Crop x={x} y={y} {w}x{h}')
+
+    def _on_progress(self, text):
+        if not self.worker.stopping:
+            self.status.setText(text)
 
     def _current_crop(self, image):
         h, w = image.shape[:2]
@@ -301,14 +341,20 @@ class MainWindow(QMainWindow):
         return (x, y, min(cw, w - x), min(ch, h - y))
 
     def _detect(self):
+        self._start_detection(automatic=False)
+
+    def _detect_and_pick(self):
+        self._start_detection(automatic=True)
+
+    def _start_detection(self, automatic):
         prompt = self.prompt.text().strip()
         if not prompt:
-            self.status.setText('Enter an object prompt first')
+            self._on_progress('Enter an object prompt first')
             return
         if self.worker.busy:
-            self.status.setText('Busy, please wait ...')
+            self._on_progress('Busy, please wait ...')
             return
-        if self.frozen and self.pipeline.detection is not None:
+        if not automatic and self.frozen and self.pipeline.detection is not None:
             image = self.pipeline.detection.image
         else:
             frame = self._safe_latest(self.node.kinect)
@@ -320,7 +366,15 @@ class MainWindow(QMainWindow):
         self.move_button.setEnabled(False)
         self.pick_button.setEnabled(False)
         self.kinect_view.set_image(image)
-        self.worker.run('detect', self.pipeline.detect, image, self._current_crop(image), prompt)
+        crop = self._current_crop(image)
+        if automatic:
+            self.wrist_frozen = False
+            self._wrist_seq = -1
+            if self._run_motion('detect_and_pick', self.pipeline.detect_and_pick,
+                                image, crop, prompt, stage=self.worker.stage.emit):
+                self.detect_and_pick_button.setEnabled(False)
+        else:
+            self.worker.run('detect', self.pipeline.detect, image, crop, prompt)
 
     def _on_click(self, x, y):
         detection = self.pipeline.detection
@@ -336,26 +390,38 @@ class MainWindow(QMainWindow):
             self.worker.run('select', lambda progress: self.pipeline.select(hits[0]))
 
     def _move(self):
-        self.move_button.setEnabled(False)
-        self.pick_button.setEnabled(False)
-        self.worker.run('move', self.pipeline.move_to_pregrasp_and_match)
+        if self._run_motion('move', self.pipeline.move_to_pregrasp_and_match,
+                            stage=self.worker.stage.emit):
+            self.move_button.setEnabled(False)
+            self.pick_button.setEnabled(False)
 
     def _pick(self):
-        if self.worker.run('pick', self.pipeline.pick):
+        if self._run_motion('pick', self.pipeline.pick):
             self.move_button.setEnabled(False)
             self.pick_button.setEnabled(False)
 
     def _release(self):
-        self.worker.run('release', self.pipeline.release)
+        self._run_motion('release', self.pipeline.release)
 
     def _reset(self):
-        if self.worker.run('reset', self.pipeline.reset_arm):
+        if self._run_motion('reset', self.pipeline.reset_arm):
             self.pick_button.setEnabled(False)
+
+    def _run_motion(self, name, function, *args, **kwargs):
+        if self.worker.run(name, function, *args, stoppable=True, **kwargs):
+            self.stop_button.setEnabled(True)
+            return True
+        return False
+
+    def _stop(self):
+        if self.worker.request_stop():
+            self.stop_button.setEnabled(False)
+            self.status.setText('Stopping ...')
 
     def _on_grasp_model(self):
         if self.worker.busy:
             self.grasp_model.setCurrentIndex(self.grasp_model.findData(self.pipeline.grasp_model))
-            self.status.setText('Busy, please wait ...')
+            self._on_progress('Busy, please wait ...')
             return
         self.pipeline.grasp_model = self.grasp_model.currentData()
         if self.wrist_frozen and self.pipeline.wrist is not None:
@@ -375,58 +441,94 @@ class MainWindow(QMainWindow):
             text += (f' | preliminary ({pre[0]:.3f}, {pre[1]:.3f}, {pre[2]:.3f}) m, '
                      f'pre-grasp ({pg[0]:.3f}, {pg[1]:.3f}, {pg[2]:.3f}) m '
                      f'from {targets.num_points} points')
-        if len(detection.masks) > 1:
+        if len(detection.masks) > 1 and not self.worker.busy:
             text += ' | click another mask to select it'
-        self.status.setText(text)
-        self.move_button.setEnabled(targets is not None)
+        self._on_progress(text)
+
+    def _show_wrist(self, result, correspondence_only=False):
+        correspondence, grasp, pick = result.correspondence, result.grasp, result.pick
+        self.wrist_frozen = True
+        self.wrist_view.text = (f'frozen | mask {int(correspondence.mask.sum())} px, '
+                                f'visibility {correspondence.visibility:.2f}')
+        image = overlay_masks(result.image, [correspondence.mask], 0)
+        if correspondence_only:
+            self._on_progress('Object matched in the wrist image')
+        elif grasp is None:
+            self._on_progress('At pre-grasp; object matched in the wrist image, '
+                              'but no grasp was detected')
+        else:
+            image = draw_grasp(image, grasp)
+            cx, cy = grasp.center
+            warning = '' if grasp.on_mask else ' | WARNING: grasp center is off the object'
+            if pick is None:
+                pick_text = f'no pick pose: {result.pick_error}'
+            else:
+                x, y, z = pick.position
+                self.wrist_view.text += f' | pick ({x:.3f}, {y:.3f}, {z:.3f}) m'
+                source = 'points' if pick.near_center else \
+                    'object points (none near the grasp center)'
+                pick_text = (f'pick pose ({x:.3f}, {y:.3f}, {z:.3f}) m, yaw '
+                             f'{np.degrees(pick.yaw):.0f} deg from {pick.num_points} {source}')
+            self._on_progress(
+                f'At pre-grasp; {self.grasp_model.currentText()}: grasp at '
+                f'({cx:.0f}, {cy:.0f}) px, angle {np.degrees(grasp.angle):.0f} deg, '
+                f'opening {grasp.opening:.0f} px, jaw {grasp.jaw:.0f} px, '
+                f'score {grasp.score:.2f}{warning} | {pick_text}')
+        self.wrist_view.set_image(image)
+
+    def _on_stage(self, name, result):
+        if name == 'detection':
+            self.frozen = True
+            self._show_detection(result)
+        elif name == 'correspondence':
+            self._show_wrist(result, correspondence_only=True)
+        elif name == 'grasp':
+            self._show_wrist(result)
 
     def _on_finished(self, name, result):
+        self.stop_button.setEnabled(False)
         if name in ('detect', 'select'):
             self._show_detection(result)
+            self.move_button.setEnabled(result.targets is not None)
         elif name in ('move', 'grasp'):
-            correspondence, grasp, pick = result.correspondence, result.grasp, result.pick
-            self.wrist_frozen = True
-            self.wrist_view.text = (f'frozen | mask {int(correspondence.mask.sum())} px, '
-                                    f'visibility {correspondence.visibility:.2f}')
-            image = overlay_masks(result.image, [correspondence.mask], 0)
-            if grasp is None:
-                self.status.setText('At pre-grasp; object matched in the wrist image, '
-                                    'but the mask is empty, so no grasp was detected')
-            else:
-                image = draw_grasp(image, grasp)
-                cx, cy = grasp.center
-                warning = '' if grasp.on_mask else ' | WARNING: grasp center is off the object'
-                if pick is None:
-                    pick_text = f'no pick pose: {result.pick_error}'
-                else:
-                    x, y, z = pick.position
-                    source = 'points' if pick.near_center else \
-                        'object points (none near the grasp center)'
-                    pick_text = (f'pick pose ({x:.3f}, {y:.3f}, {z:.3f}) m, yaw '
-                                 f'{np.degrees(pick.yaw):.0f} deg from {pick.num_points} {source}')
-                self.status.setText(
-                    f'At pre-grasp; {self.grasp_model.currentText()}: grasp at '
-                    f'({cx:.0f}, {cy:.0f}) px, angle {np.degrees(grasp.angle):.0f} deg, '
-                    f'opening {grasp.opening:.0f} px, jaw {grasp.jaw:.0f} px, '
-                    f'score {grasp.score:.2f}{warning} | {pick_text}')
-            self.wrist_view.set_image(image)
+            self._show_wrist(result)
             self.move_button.setEnabled(True)
-            self.pick_button.setEnabled(pick is not None)
-        elif name == 'pick':
+            self.pick_button.setEnabled(result.pick is not None)
+        elif name in ('pick', 'detect_and_pick'):
+            self.detect_and_pick_button.setEnabled(True)
+            self.move_button.setEnabled(True)
             self.status.setText(f'Picked and lifted; claw closed at {result:.2f}')
-            self.move_button.setEnabled(True)
         elif name == 'release':
             self.status.setText(f'Claw opened to {result:.2f}')
         elif name == 'reset':
-            self.status.setText('Arm at reset pose')
+            self._live()
+            self.status.setText('Arm at reset pose | Live view')
         elif name == 'load':
-            self.status.setText('Models loaded. Drag a crop in the Kinect image, '
+            self.status.setText('Ready. Drag a crop in the Kinect image, '
                                 'enter a prompt and press Detect.')
 
     def _on_failed(self, name, error):
-        self.status.setText(f'{name} failed: {error}')
+        self.stop_button.setEnabled(False)
         detection = self.pipeline.detection
+        if name == 'detect_and_pick':
+            if self.frozen and detection is not None:
+                self._show_detection(detection)
+                self.move_button.setEnabled(detection.targets is not None)
+            self.detect_and_pick_button.setEnabled(True)
+            self.status.setText(f'Detect and pick failed: {error}')
+            return
+        self.status.setText(f'{name} failed: {error}')
         if name in ('detect', 'select') and detection is not None:
             self._show_detection(detection)
+            self.move_button.setEnabled(detection.targets is not None)
         elif name in ('move', 'pick'):
             self.move_button.setEnabled(detection is not None and detection.targets is not None)
+
+    def _on_stopped(self, message):
+        # A partial move makes the old stereo views unsuitable for another pick.
+        self.pipeline.wrist = self.pipeline.pick_pose = None
+        self.stop_button.setEnabled(False)
+        self.detect_and_pick_button.setEnabled(True)
+        self.move_button.setEnabled(False)
+        self.pick_button.setEnabled(False)
+        self.status.setText(message)

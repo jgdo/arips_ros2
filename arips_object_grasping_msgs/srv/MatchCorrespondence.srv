@@ -1,0 +1,9 @@
+# Find the object given by source_mask in source_image inside target_image.
+sensor_msgs/Image source_image
+sensor_msgs/Image source_mask   # mono8 binary mask (non-zero = object), same size as source_image
+sensor_msgs/Image target_image
+---
+bool success
+string error_message
+sensor_msgs/Image target_mask   # mono8 binary mask (0 = background, 255 = object), same size as target_image
+float32 visibility              # model estimate that the object is visible in target_image [0, 1]

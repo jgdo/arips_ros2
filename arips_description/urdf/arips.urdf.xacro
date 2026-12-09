@@ -27,7 +27,7 @@
     <joint name="wrist_cam_base_joint" type="fixed">
         <parent link="link_3" />
         <child link="wrist_cam_base" />
-        <origin xyz="0.0 -0.088 -0.170" rpy="-0.43633 3.1415926 0" />
+        <origin xyz="0.0 -0.088 -0.165" rpy="-0.43633 3.1415926 0" />
     </joint>
 
     <link name="wrist_cam_link" />

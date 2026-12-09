@@ -11,5 +11,11 @@ setup(
         ("share/object_grasping/scripts", ["scripts/setup_models.sh"]),
     ],
     install_requires=["setuptools"],
-    entry_points={"console_scripts": ["grasp_ui = object_grasping.app:main"]},
+    entry_points={
+        "console_scripts": [
+            "grasp_ui = object_grasping.app:main",
+            "detection_node = object_grasping.detection_node:main",
+            "correspondence_node = object_grasping.correspondence_node:main",
+        ],
+    },
 )

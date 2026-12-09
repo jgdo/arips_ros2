@@ -10,13 +10,19 @@ with the second image's acquisition time.
 ## Workflow
 
 1. Move the camera to the first pose and call `trigger_first`
-   (`std_srvs/srv/Empty`). The node stores the latest received image, its
-   `CameraInfo` and the camera pose in `base_frame` (TF looked up at the image
-   stamp). This also clears any stored second image.
+   (`std_srvs/srv/Empty`). The node waits for an image with an acquisition
+   stamp at or after the start of the service callback, then stores it with
+   `CameraInfo` and the camera pose in `base_frame` (TF at the image stamp).
+   On success it clears any stored second image before returning.
 2. Move the camera and call `trigger_second`. The node stores the second view
    the same way, computes stereo correspondence against the first view and
-   publishes the cloud. Calling `trigger_second` again re-uses the same first
-   view.
+   publishes the cloud before returning. Calling `trigger_second` again re-uses
+   the same first view.
+
+The node stays subscribed between calls. Image stamps must use the same time
+base as the node's ROS clock. If no qualifying image or `CameraInfo` arrives
+within `image_timeout`, the trigger returns without capturing a view. Check
+the node log for failures: `std_srvs/srv/Empty` cannot report them to the caller.
 
 The relative camera pose (rotation and translation) comes from TF. Because arm
 TF is rarely exact to the pixel, the pose is corrected from the images before
@@ -77,6 +83,7 @@ recorder log for failures: `std_srvs/srv/Empty` cannot report them to the caller
 - `image`, `camera_info`: input topics (defaults `image_raw`, `camera_info`).
 - `base_frame`: frame the camera poses are looked up in (default `base_link`).
 - `cloud_topic`: output topic (default `points`).
+- `image_timeout`: seconds to wait for a fresh image and `CameraInfo` (default 2.0).
 - `tf_timeout`: seconds to wait for the camera pose at the image stamp (default 1.0).
 - `rectified`: input images are undistorted, see above (default `true`).
 - `method`: `s2m2` (default), `raft`, `sgbm` or `flow`, see below. If the
@@ -105,9 +112,13 @@ purposes:
 
 - **Pose correction.** Rotation and baseline direction are adjusted so the
   matches satisfy the epipolar constraint (robust least squares with a weak
-  prior on the TF pose). The log reports the remaining median epipolar
-  residual; around 0.2 px is good, well above 1 px means the views could not
-  be matched.
+  prior on the TF pose). The rotation about the image axis perpendicular to
+  the baseline is the exception: it moves matches along their epipolar lines,
+  so the images barely observe it, yet it shifts every disparity and with it
+  the depth scale. It is held close to TF (0.05 deg), which keeps the table
+  height of repeated pairs within about a millimetre instead of up to a
+  centimetre. The log reports the remaining median epipolar residual; around
+  0.2-0.3 px is good, well above 1 px means the views could not be matched.
 - **Camera-fixed parts.** Pixels that do not move in the image although the
   camera moved belong to something mounted on the camera, such as the gripper,
   and are removed from the cloud.
@@ -165,5 +176,6 @@ the build fails, the node logs a warning and runs S2M2 in PyTorch.
 ## Tests
 
 Run `python3 -m pytest` from this package directory with NumPy, SciPy, OpenCV
-and pytest installed. These tests cover the classical reconstruction and need
-neither ROS nor PyTorch.
+and pytest installed. The classical reconstruction tests need neither ROS
+nor PyTorch. With ROS 2 Lyrical sourced, the suite also tests the trigger
+services on isolated ROS domain 42.

@@ -1,0 +1,8 @@
+# Detect and segment instances matching a text prompt in an RGB image.
+sensor_msgs/Image image
+string prompt
+---
+bool success
+bool found
+DetectedObject[] detections     # sorted by descending score; empty if not found
+string error_message
