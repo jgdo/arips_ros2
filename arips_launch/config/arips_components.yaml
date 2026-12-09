@@ -27,6 +27,10 @@ components:
     package: arips_launch
     file: launch/wrist_cam.launch.py
     dependencies: []
+  stereo:
+    package: arips_launch
+    file: launch/wrist_stereo.launch.py
+    dependencies: [wrist_cam]
   localization:
     package: arips_launch
     file: launch/localization.launch.py

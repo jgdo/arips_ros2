@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>object_grasping</name>
+  <version>0.1.0</version>
+  <description>UI to detect an object by text prompt in the Kinect image, move the claw above it and find it again in the wrist camera.</description>
+  <maintainer email="markprediger@gmail.com">jgdo</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>sensor_msgs_py</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-pyqt6</exec_depend>
+  <!-- torch, torchvision and transformers are installed with scripts/setup_models.sh,
+       which also downloads SAM3-LiteText and CCMP -->
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

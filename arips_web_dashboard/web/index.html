@@ -142,10 +142,20 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
 .camera-footer {
   width: 100%;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   padding: 8px 0 12px;
   flex: 0 0 auto;
 }
+.stereo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.stereo-controls button { padding: 4px 8px; }
+#stereo-status { font-size: 13px; text-align: center; padding: 0 4px; }
 .no-image {
   color: #bbb;
 }
@@ -252,6 +262,11 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
         </div>
         <div class="camera-footer">
           <label style="color:#666;font-size:13px"><input type="checkbox" id="wrist-cam-image-enable"> Show Wrist cam image</label>
+          <div class="stereo-controls" role="group" aria-label="Wrist stereo">
+            <button id="stereo-trigger-first" type="button" disabled>Trigger First</button>
+            <button id="stereo-trigger-second" type="button" disabled>Trigger Second</button>
+          </div>
+          <div id="stereo-status" role="status">Stereo: rosbridge disconnected</div>
         </div>
       </div>
     </div>
@@ -901,69 +916,160 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
     });
   }
 
-  // ── Camera previews (compressed) ────────────────────────────
-  function setupCompressedImageStream(options) {
+  // ── Wrist stereo triggers ──────────────────────────────────
+  var stereoStatus = document.getElementById('stereo-status');
+  var stereoPending = null;
+  var stereoButtons = [
+    setupStereoTrigger('stereo-trigger-first', '/trigger_first'),
+    setupStereoTrigger('stereo-trigger-second', '/trigger_second')
+  ];
+
+  function updateStereoButtons() {
+    stereoButtons.forEach(function(button) {
+      button.disabled = !ros.isConnected || stereoPending !== null;
+    });
+  }
+
+  function setupStereoTrigger(buttonId, serviceName) {
+    var button = document.getElementById(buttonId);
+    var client = new ROSLIB.Service({
+      ros: ros,
+      name: serviceName,
+      serviceType: 'std_srvs/srv/Empty'
+    });
+
+    button.addEventListener('click', function() {
+      if (!ros.isConnected || stereoPending !== null) {
+        return;
+      }
+
+      function finish(message) {
+        if (stereoPending !== finish) {
+          return; // Ignore replies after a timeout or disconnect.
+        }
+        clearTimeout(timeout);
+        stereoPending = null;
+        stereoStatus.textContent = serviceName + ': ' + message;
+        updateStereoButtons();
+      }
+
+      var timeout = setTimeout(function() {
+        finish('No reply (check stereo logs)');
+      }, 30000);
+      stereoPending = finish;
+      stereoStatus.textContent = serviceName + ': Waiting for reply…';
+      updateStereoButtons();
+
+      client.callService(new ROSLIB.ServiceRequest({}), function() {
+        finish('Service replied (check stereo logs for capture result)');
+      }, function(err) {
+        finish('Service call failed: ' + err);
+      });
+    });
+    return button;
+  }
+
+  ros.on('connection', function() {
+    stereoStatus.textContent = '';
+    updateStereoButtons();
+  });
+  ros.on('close', function() {
+    if (stereoPending !== null) {
+      stereoPending('Connection lost before reply');
+    } else {
+      stereoStatus.textContent = 'Stereo: rosbridge disconnected';
+      updateStereoButtons();
+    }
+  });
+  updateStereoButtons();
+
+  // ── Camera previews (web_video_server ros_compressed) ───────
+  var videoPort = new URLSearchParams(window.location.search).get('video_port') || '8081';
+  var videoBaseUrl = 'http://' + (window.location.hostname || 'arips') + ':' + videoPort;
+
+  function setupWebVideoStream(options) {
     var imgEl = document.getElementById(options.imgId);
     var noImgEl = document.getElementById(options.noImgId);
     var checkboxEl = document.getElementById(options.checkboxId);
-    var topic = new ROSLIB.Topic({
-      ros: ros,
-      name: options.topicName,
-      messageType: 'sensor_msgs/msg/CompressedImage'
-    });
-    var subscribed = false;
+    var retryTimer = null;
 
-    function imageHandler(msg) {
-      try {
-        if (!msg || !msg.data) { return; }
-        var mime = (msg.format && msg.format.toLowerCase().indexOf('png') >= 0)
-          ? 'image/png'
-          : 'image/jpeg';
-        var url = 'data:' + mime + ';base64,' + msg.data;
-        if (imgEl) {
-          imgEl.src = url;
-          imgEl.style.display = '';
-        }
-        if (noImgEl) { noImgEl.style.display = 'none'; }
-      } catch (e) {
-        console.warn(options.label + ' image handler error', e);
+    function buildStreamUrl() {
+      return videoBaseUrl + '/stream?topic=' + options.topicName + '&type=ros_compressed';
+    }
+
+    function clearRetry() {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
       }
     }
 
-    function updateSubscription() {
+    function stopStream() {
+      clearRetry();
+      if (imgEl) {
+        imgEl.style.display = 'none';
+        imgEl.src = '';
+        imgEl.removeAttribute('src');
+      }
+      if (noImgEl) { noImgEl.style.display = ''; }
+    }
+
+    function startStream() {
+      clearRetry();
+      if (!imgEl) { return; }
+      imgEl.style.display = 'none';
+      if (noImgEl) { noImgEl.style.display = ''; }
+      imgEl.src = buildStreamUrl();
+    }
+
+    if (imgEl) {
+      imgEl.addEventListener('load', function() {
+        if (!checkboxEl || !checkboxEl.checked) { return; }
+        imgEl.style.display = '';
+        if (noImgEl) { noImgEl.style.display = 'none'; }
+      });
+
+      imgEl.addEventListener('error', function() {
+        if (!checkboxEl || !checkboxEl.checked) { return; }
+        imgEl.style.display = 'none';
+        if (noImgEl) { noImgEl.style.display = ''; }
+        clearRetry();
+        retryTimer = setTimeout(function() {
+          if (checkboxEl && checkboxEl.checked) {
+            startStream();
+          }
+        }, 2000);
+      });
+    }
+
+    function updateStream() {
       if (!checkboxEl) { return; }
       if (checkboxEl.checked) {
-        if (!subscribed) {
-          topic.subscribe(imageHandler);
-          subscribed = true;
-        }
+        startStream();
       } else {
-        if (subscribed) {
-          topic.unsubscribe(imageHandler);
-          subscribed = false;
-        }
-        if (imgEl) { imgEl.style.display = 'none'; }
-        if (noImgEl) { noImgEl.style.display = ''; }
+        stopStream();
       }
     }
 
     if (checkboxEl) {
-      updateSubscription();
-      checkboxEl.addEventListener('change', updateSubscription);
+      updateStream();
+      checkboxEl.addEventListener('change', updateStream);
     }
+
+    window.addEventListener('beforeunload', stopStream);
   }
 
-  setupCompressedImageStream({
+  setupWebVideoStream({
     label: 'kinect',
-    topicName: '/kinect/rgb/image_raw/compressed',
+    topicName: '/kinect/rgb/image_raw',
     imgId: 'kinect-image',
     noImgId: 'no-image',
     checkboxId: 'kinect-image-enable'
   });
 
-  setupCompressedImageStream({
+  setupWebVideoStream({
     label: 'wrist cam',
-    topicName: '/wrist_cam/image_raw/compressed',
+    topicName: '/wrist_cam/image_raw',
     imgId: 'wrist-cam-image',
     noImgId: 'no-wrist-image',
     checkboxId: 'wrist-cam-image-enable'

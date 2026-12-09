@@ -1,12 +1,22 @@
-"""OpenCV stereo reconstruction, independent of ROS.
+"""Two-view reconstruction from one moving pinhole camera, independent of ROS.
 
-`StereoReconstructor` rectifies and runs SGBM; it needs a mostly sideways
-baseline. `MotionStereoReconstructor` triangulates dense optical flow and also
-works for motion along the viewing direction, where rectification fails.
+`reconstruct` takes two undistorted views and the measured relative pose
+`x2 = r @ x1 + t`. It first matches the views with dense optical flow, uses the
+matches to correct the pose (its baseline length is kept: images cannot observe
+scale), and then computes depth either by triangulating the flow (`flow`,
+`raft`) or by rectified stereo matching (`sgbm`, `s2m2`).
 """
+
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from scipy.optimize import least_squares
+
+METHODS = ("s2m2", "raft", "sgbm", "flow")
+LEARNED = ("s2m2", "raft")
+POSE_MATCHES = 4000  # sampled for the pose fit; more only costs time
+BOOTSTRAP_DISTANCES = (0.1, 0.15, 0.22, 0.33, 0.5, 0.75, 1.1, 1.7, 2.5)
 
 
 def rotation_from_xyzw(quaternion):
@@ -23,110 +33,128 @@ def rotation_from_xyzw(quaternion):
     ])
 
 
-class StereoReconstructor:
-    def __init__(
-        self, size, left_k, left_d, right_k, right_d, rotation, translation,
-        *, num_disparities=64, block_size=5, max_depth=30.0, alpha=0.0,
-    ):
-        if num_disparities <= 0 or num_disparities % 16:
-            raise ValueError("num_disparities must be a positive multiple of 16")
-        if block_size < 1 or block_size > 255 or block_size % 2 == 0:
-            raise ValueError("block_size must be odd and between 1 and 255")
-        if not np.isfinite(max_depth) or max_depth <= 0:
-            raise ValueError("max_depth must be finite and positive")
-        if not 0 <= alpha <= 1:
-            raise ValueError("rectification_alpha must be between 0 and 1")
-        if not np.isfinite(translation).all() or np.linalg.norm(translation) < 1e-9:
-            raise ValueError("Stereo requires a finite, nonzero baseline")
-        self.width, self.height = size
-        self.max_depth = max_depth
-        self.r1, r2, p1, p2, self.q, roi1, roi2 = cv2.stereoRectify(
-            left_k, left_d, right_k, right_d, size, rotation,
-            np.asarray(translation, dtype=np.float64).reshape(3, 1),
-            flags=cv2.CALIB_ZERO_DISPARITY, alpha=alpha,
-        )
-        if not all(np.isfinite(m).all() for m in (self.r1, r2, p1, p2, self.q)):
-            raise ValueError("Rectification is degenerate; check calibration and camera overlap")
-        self.vertical = abs(p2[1, 3]) > abs(p2[0, 3])
-        axis = int(self.vertical)
-        # SGBM searches positive horizontal disparity. Normalize axis and sign
-        # for matching, then undo both before using the original OpenCV Q.
-        self.flip = p2[axis, 3] > 0
-        roi = cv2.getValidDisparityROI(
-            self._matcher_roi(roi1), self._matcher_roi(roi2),
-            0, num_disparities, block_size,
-        )
-        x, y, w, h = roi
-        if w <= 0 or h <= 0:
-            raise ValueError(
-                "No valid matching ROI: check camera overlap and rectification, "
-                "or reduce num_disparities for small images"
-            )
-        shape = (self.width, self.height) if self.vertical else (self.height, self.width)
-        self.valid_roi = np.zeros(shape, dtype=bool)
-        self.valid_roi[y:y+h, x:x+w] = True
-        self.left_map = cv2.initUndistortRectifyMap(
-            left_k, left_d, self.r1, p1, size, cv2.CV_16SC2,
-        )
-        self.right_map = cv2.initUndistortRectifyMap(
-            right_k, right_d, r2, p2, size, cv2.CV_16SC2,
-        )
-        self.matcher = cv2.StereoSGBM_create(
-            minDisparity=0, numDisparities=num_disparities, blockSize=block_size,
-            P1=8 * block_size**2, P2=32 * block_size**2, uniquenessRatio=10,
-            disp12MaxDiff=1, speckleWindowSize=50, speckleRange=2,
-        )
+def _skew(t):
+    return np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]])
 
-    def _matcher_roi(self, roi):
-        x, y, w, h = roi
-        width = self.width
-        if self.vertical:
-            x, y, w, h = y, x, h, w
-            width = self.height
-        return (width - x - w if self.flip else x, y, w, h)
 
-    def _matcher_image(self, image, maps):
-        rectified = cv2.remap(image, *maps, interpolation=cv2.INTER_LINEAR)
-        if self.vertical:
-            rectified = rectified.T
-        if self.flip:
-            rectified = rectified[:, ::-1]
-        return np.ascontiguousarray(rectified)
+def _pixel_grid(size, dtype=np.float64):
+    width, height = size
+    return np.meshgrid(np.arange(width, dtype=dtype), np.arange(height, dtype=dtype))
 
-    def reconstruct(self, left, right, colors=None):
-        """Points in the left frame; with `colors` (HxWxC, aligned with `left`)
-        also return one color row per point."""
-        shape = (self.height, self.width)
-        if any(im.shape != shape or im.dtype != np.uint8 for im in (left, right)):
-            raise ValueError("Both input images must be mono8 and match the calibrated size")
-        if colors is not None and colors.shape[:2] != shape:
-            raise ValueError("Color image must match the calibrated size")
-        fixed = self.matcher.compute(
-            self._matcher_image(left, self.left_map),
-            self._matcher_image(right, self.right_map),
-        )
-        valid = (fixed > 0) & self.valid_roi
-        disparity = fixed.astype(np.float32) / 16.0
-        if self.flip:
-            disparity = -disparity[:, ::-1]
-            valid = valid[:, ::-1]
-        if self.vertical:
-            disparity, valid = disparity.T, valid.T
-        rectified = cv2.reprojectImageTo3D(np.ascontiguousarray(disparity), self.q)
-        valid &= np.isfinite(rectified).all(axis=2)
-        # Row vectors: multiplying by R1 applies inverse rectification.
-        points = rectified[valid] @ self.r1
-        keep = (points[:, 2] > 0) & (points[:, 2] <= self.max_depth)
-        points = points[keep].astype("<f4")
-        if colors is None:
-            return points
-        # Disparity lives on the rectified left grid, so sample colors there too.
-        rectified_colors = cv2.remap(colors, *self.left_map, interpolation=cv2.INTER_LINEAR)
-        return points, rectified_colors[valid][keep]
+
+def _rays(k, size):
+    u, v = _pixel_grid(size)
+    return np.stack([u, v, np.ones_like(u)], axis=-1) @ np.linalg.inv(k).T
+
+
+def _ray_residual(k_inv, r, t, y1, y2):
+    """Epipolar residual in pixels of matches given as rays y = k_inv @ (u, v, 1)."""
+    ax, ay, az = (y1 @ r.T).T
+    # t x a, the epipolar line of y1 in ray coordinates. Written out per
+    # component: this runs in the pose fit's inner loop.
+    lx, ly, lz = t[1] * az - t[2] * ay, t[2] * ax - t[0] * az, t[0] * ay - t[1] * ax
+    (m00, m01), (m10, m11), (m20, m21) = k_inv[:, :2]
+    return (lx * y2[:, 0] + ly * y2[:, 1] + lz * y2[:, 2]) / np.hypot(
+        lx * m00 + ly * m10 + lz * m20, lx * m01 + ly * m11 + lz * m21)
+
+
+def epipolar_residual(k, r, t, x1, x2):
+    """Signed distance in pixels of x2 (Nx2) from the epipolar lines of x1 (Nx2)."""
+    k_inv = np.linalg.inv(k)
+    ones = np.ones(len(x1))
+    return _ray_residual(k_inv, r, t, np.c_[x1, ones] @ k_inv.T, np.c_[x2, ones] @ k_inv.T)
+
+
+def refine_pose(k, r, t, x1, x2, *, prior=0.01, rotation_sigma_deg=0.5, position_sigma=0.0015):
+    """Correct the measured pose so matches x1 -> x2 satisfy the epipolar constraint.
+
+    Rotation and baseline direction are free, the baseline length is kept. A
+    one-sigma deviation from the measured pose costs as much as `prior` px^2
+    of mean squared residual, which keeps unobservable directions in place.
+    """
+    t = np.asarray(t, dtype=np.float64)
+    length = np.linalg.norm(t)
+    direction_sigma = np.degrees(np.arctan2(position_sigma, length))
+    sigma = np.array([rotation_sigma_deg] * 3 + [direction_sigma] * 2)
+    # Two axes perpendicular to the baseline to rotate it about.
+    a = np.cross(t, [0.0, 0.0, 1.0] if abs(t[2]) < 0.9 * length else [1.0, 0.0, 0.0])
+    a /= np.linalg.norm(a)
+    b = np.cross(t, a) / length
+
+    def pose(p):
+        return cv2.Rodrigues(p[:3])[0] @ r, cv2.Rodrigues(a * p[3] + b * p[4])[0] @ t
+
+    k_inv = np.linalg.inv(k)
+    ones = np.ones(len(x1))
+    y1, y2 = np.c_[x1, ones] @ k_inv.T, np.c_[x2, ones] @ k_inv.T
+
+    def cost(p):
+        return np.r_[_ray_residual(k_inv, *pose(p), y1, y2),
+                     np.sqrt(len(x1) * prior) * np.degrees(p) / sigma]
+
+    result = least_squares(cost, np.zeros(5), loss="soft_l1", f_scale=0.5)
+    return pose(result.x)
+
+
+def triangulate(k, r, t, flow):
+    """Per pixel of the first view: depth along its optical axis (nan behind a
+    camera), epipolar residual of the match in pixels and parallax in degrees."""
+    height, width = flow.shape[:2]
+    k_inv = np.linalg.inv(k)
+    u, v = _pixel_grid((width, height))
+    x1 = np.stack([u, v, np.ones_like(u)], axis=-1)
+    x2 = np.stack([u + flow[..., 0], v + flow[..., 1], np.ones_like(u)], axis=-1)
+    a = x1 @ (r @ k_inv).T  # first ray in second camera coordinates, starting at t
+    b = x2 @ k_inv.T        # second ray
+    # Closest approach of z1 * a + t and z2 * b.
+    aa, ab, bb = (a * a).sum(-1), (a * b).sum(-1), (b * b).sum(-1)
+    at, bt = a @ t, b @ t
+    with np.errstate(divide="ignore", invalid="ignore"):
+        det = aa * bb - ab * ab
+        z1 = (ab * bt - bb * at) / det
+        z2 = (aa * bt - ab * at) / det
+        parallax = np.degrees(np.arccos(np.clip(ab / np.sqrt(aa * bb), -1, 1)))
+        lines = x1 @ (k_inv.T @ _skew(t) @ r @ k_inv).T
+        residual = (lines * x2).sum(-1) / np.linalg.norm(lines[..., :2], axis=-1)
+    return np.where((z1 > 0) & (z2 > 0), z1, np.nan), residual, parallax
+
+
+def forward_backward_error(forward, backward):
+    """Mismatch in pixels of a flow and its reverse; nan where it leaves the image."""
+    height, width = forward.shape[:2]
+    u, v = _pixel_grid((width, height), np.float32)
+    x, y = u + forward[..., 0], v + forward[..., 1]
+    back = cv2.remap(backward, x, y, cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan)
+    error = np.linalg.norm(forward + back, axis=2)
+    error[~((x >= 0) & (x <= width - 1) & (y >= 0) & (y <= height - 1))] = np.nan
+    return error
+
+
+def dis_flow(first, second, homography=None):
+    """Classical dense flow first -> second (mono8) and its forward-backward error.
+
+    With `homography` (first -> second pixels of a dominant plane) the second
+    image is pre-warped, so the flow only has to find the residual parallax.
+    """
+    height, width = first.shape
+    h = np.eye(3) if homography is None else homography
+    warped = cv2.warpPerspective(second, h, (width, height),
+                                 flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    dis.setFinestScale(0)
+    forward, backward = dis.calc(first, warped, None), dis.calc(warped, first, None)
+    error = forward_backward_error(forward, backward)
+    u, v = _pixel_grid((width, height), np.float32)
+    p = np.stack([u + forward[..., 0], v + forward[..., 1], np.ones_like(u)], axis=-1) @ h.T
+    flow = np.stack([p[..., 0] / p[..., 2] - u, p[..., 1] / p[..., 2] - v], axis=-1)
+    x, y = u + flow[..., 0], v + flow[..., 1]
+    error[~((x >= 0) & (x <= width - 1) & (y >= 0) & (y <= height - 1))] = np.nan
+    return flow.astype(np.float32), error
 
 
 def _fit_plane(points, rng, iterations=200):
-    """RANSAC plane n @ p = d with unit n and d > 0, or None."""
+    """RANSAC plane n @ p = d, or None."""
     if len(points) < 100:
         return None
     tolerance = 0.025 * np.median(points[:, 2])
@@ -145,90 +173,254 @@ def _fit_plane(points, rng, iterations=200):
         return None
     center = points[best].mean(axis=0)
     normal = np.linalg.svd(points[best] - center, full_matrices=False)[2][2]
-    distance = normal @ center
-    return (-normal, -distance) if distance < 0 else (normal, distance)
+    return normal, normal @ center
 
 
-class MotionStereoReconstructor:
-    """Triangulate dense optical flow between two undistorted views.
+class Rectification:
+    """Rotate both views so that matches share an image row.
 
-    Both views share the pinhole intrinsics `k`; `translation` is T in
-    p_second = p_first + T (no relative rotation). The second image is
-    pre-warped with the homography of a dominant scene plane, estimated from a
-    first pass, so the flow only has to recover the residual parallax.
+    The first view always becomes the left image (positive disparity), so the
+    rectified images may be rotated in-plane, e.g. upside down after a move to
+    the left. Motion close to the viewing direction cannot be rectified.
+    `canvas` (width, height) fixes the size of the rectified images, which are
+    scaled to fit; otherwise they keep the focal length and get the size they need.
     """
 
-    def __init__(
-        self, size, k, translation, *, max_depth=30.0, min_parallax_deg=1.0,
-        consistency_px=1.0, plane_iterations=2,
-    ):
-        translation = np.asarray(translation, dtype=np.float64).reshape(3)
-        if not np.isfinite(translation).all() or np.linalg.norm(translation) < 1e-9:
-            raise ValueError("Stereo requires a finite, nonzero baseline")
-        if not np.isfinite(max_depth) or max_depth <= 0:
-            raise ValueError("max_depth must be finite and positive")
-        self.width, self.height = size
-        self.k = np.asarray(k, dtype=np.float64)
-        self.k_inv = np.linalg.inv(self.k)
-        self.t = translation
-        self.max_depth = max_depth
-        self.min_cos = np.cos(np.radians(min_parallax_deg))
-        self.consistency = consistency_px
-        self.plane_iterations = plane_iterations
-        self.flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-        u, v = np.meshgrid(np.arange(self.width, dtype=np.float32),
-                           np.arange(self.height, dtype=np.float32))
-        self.u, self.v = u, v
-        self.rays = np.stack([u, v, np.ones_like(u)], axis=-1) @ self.k_inv.T
+    def __init__(self, k, r, t, size, *, canvas=None, max_stretch=1.5,
+                 max_forward_deg=50.0, multiple=32):
+        width, height = size
+        self.size = size
+        center = -r.T @ t  # second camera centre in first camera coordinates
+        self.baseline = np.linalg.norm(center)
+        e1 = center / self.baseline
+        axis = np.array([0, 0, 1.0]) + r.T @ np.array([0, 0, 1.0])
+        self.forward_deg = np.degrees(np.arcsin(min(abs(e1 @ axis) / np.linalg.norm(axis), 1.0)))
+        if self.forward_deg > max_forward_deg:
+            raise ValueError(
+                f"Camera moved {self.forward_deg:.0f} deg off sideways, too close to the "
+                "viewing direction to rectify"
+            )
+        e2 = np.cross(axis, e1)
+        e2 /= np.linalg.norm(e2)
+        self.r1 = np.stack([e1, e2, np.cross(e1, e2)])  # rectified-from-first
+        k_inv = np.linalg.inv(k)
+        self.axis = self.r1[2] @ k_inv  # rectified optical axis @ ray of pixel (u, v, 1)
+        corners = np.array([[0, 0, 1], [width - 1, 0, 1], [width - 1, height - 1, 1],
+                            [0, height - 1, 1]], dtype=np.float64).T
 
-    def _pass(self, first, second, homography):
-        warped = cv2.warpPerspective(
-            second, homography, (self.width, self.height),
-            flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-        )
-        forward = self.flow.calc(first, warped, None)
-        backward = self.flow.calc(warped, first, None)
-        x, y = self.u + forward[..., 0], self.v + forward[..., 1]
-        back = cv2.remap(backward, x, y, cv2.INTER_LINEAR,
-                         borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan)
-        valid = np.linalg.norm(forward + back, axis=2) < self.consistency
-        valid &= (x >= 0) & (x < self.width) & (y >= 0) & (y < self.height)
-        r1 = self.rays
-        r2 = np.stack([x, y, np.ones_like(x)], axis=-1) @ (self.k_inv @ homography).T
-        # Midpoint of closest approach between rays s*r1 and t*r2 - T.
-        a11, a12, a22 = (r1 * r1).sum(-1), -(r1 * r2).sum(-1), (r2 * r2).sum(-1)
-        b1, b2 = -(r1 @ self.t), r2 @ self.t
+        def footprints(focal):
+            k_rect = np.diag([focal[0], focal[1], 1.0])
+            homographies = k_rect @ self.r1 @ k_inv, k_rect @ self.r1 @ r.T @ k_inv
+            projected = [h @ corners for h in homographies]
+            if any((p[2] <= 0).any() for p in projected):
+                raise ValueError("Camera motion is too close to the viewing direction to rectify")
+            return homographies, [p[:2] / p[2] for p in projected]
+
+        def canvas_of(focal):
+            # The first view, plus what the second view sees further left, where
+            # the matches of the first view's left edge are (disparity > 0).
+            homographies, (box1, box2) = footprints(focal)
+            low = np.floor([min(box1[0].min(), box2[0].min()), box1[1].min()])
+            return homographies, low, np.ceil(box1.max(axis=1)) - low + 1
+
+        native = float(max(k[0, 0], k[1, 1]))
+        self.focal = np.array([native, native])  # of the rectified images, along x and y
+        if canvas is None:
+            (h1, h2), low, extent = canvas_of(self.focal)
+            self.width, self.height = (int(np.ceil(e / multiple) * multiple) for e in extent)
+        else:
+            # Stretch the images to fill the canvas: a fixed canvas means a fixed
+            # matching time (and one network input shape) for any camera motion.
+            # Depth precision comes from the resolution along x, so a wide canvas
+            # buys precision; the stretch is limited to what matchers tolerate.
+            self.width, self.height = canvas
+            self.focal *= (np.array(canvas) - 2) / canvas_of(self.focal)[2]
+            self.focal = np.minimum(self.focal, max_stretch * self.focal.min())
+            (h1, h2), low, _ = canvas_of(self.focal)
+        self.cx, self.cy = -low
+        shift = np.array([[1, 0, self.cx], [0, 1, self.cy], [0, 0, 1.0]])
+        self.h1, self.h2 = shift @ h1, shift @ h2
+
+    def warp(self, first, second):
+        size = (self.width, self.height)
+        return (cv2.warpPerspective(first, self.h1, size, flags=cv2.INTER_LINEAR),
+                cv2.warpPerspective(second, self.h2, size, flags=cv2.INTER_LINEAR))
+
+    def depth(self, disparity, valid=None):
+        """Depth along the first optical axis on the first image grid (nan = invalid),
+        from a disparity map of the rectified first image."""
+        disparity = disparity.astype(np.float32)
+        ok = np.isfinite(disparity) & (disparity > 0.5)
+        if valid is not None:
+            ok &= valid
+        full = np.full(self.size[::-1], 255, np.uint8)
+        in_first, in_second = (m == 255 for m in self.warp(full, full))
+        cols = np.arange(self.width, dtype=np.float32)[None] - np.nan_to_num(disparity)
+        rows = np.repeat(np.arange(self.height, dtype=np.float32)[:, None], self.width, 1)
+        ok &= in_first & (cv2.remap(in_second.astype(np.float32), cols, rows, cv2.INTER_LINEAR) > 0.99)
+        # Do not interpolate across depth edges.
+        d = np.where(ok, disparity, 0)
+        kernel = np.ones((3, 3), np.uint8)
+        ok &= cv2.dilate(d, kernel) - cv2.erode(d, kernel) < 1.0 + 0.02 * d
+        back = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP  # sample at h1 @ (u, v, 1)
+        d = cv2.warpPerspective(d, self.h1, self.size, flags=back)
+        ok = cv2.warpPerspective(ok.astype(np.float32), self.h1, self.size, flags=back) > 0.99
+        # Depth along the rectified axis is focal * baseline / d; dividing by that
+        # axis' share of the first view's ray (u, v, 1) gives depth along the first axis.
+        u, v = np.arange(self.size[0], dtype=np.float32), np.arange(self.size[1], dtype=np.float32)
+        a = self.axis.astype(np.float32)
         with np.errstate(divide="ignore", invalid="ignore"):
-            det = a11 * a22 - a12 * a12
-            s = (b1 * a22 - a12 * b2) / det
-            t = (a11 * b2 - a12 * b1) / det
-            cos = -a12 / np.sqrt(a11 * a22)
-        points = (s[..., None] * r1 + t[..., None] * r2 - self.t) / 2
-        valid &= (s > 0) & (t > 0) & (cos < self.min_cos)
-        valid &= (points[..., 2] > 0) & (points[..., 2] <= self.max_depth)
-        valid &= np.isfinite(points).all(axis=-1)
-        return points[valid], valid
+            depth = np.float32(self.focal[0] * self.baseline) / (d * (a[0] * u + a[1] * v[:, None] + a[2]))
+        return np.where(ok & (depth > 0), depth, np.nan)
 
-    def _plane_homography(self, normal, distance):
-        return self.k @ (np.eye(3) + np.outer(self.t, normal) / distance) @ self.k_inv
 
-    def reconstruct(self, first, second, colors=None):
-        """Points in the first frame; with `colors` (HxWxC, aligned with `first`)
-        also return one color row per point."""
-        shape = (self.height, self.width)
-        if any(im.shape != shape or im.dtype != np.uint8 for im in (first, second)):
-            raise ValueError("Both input images must be mono8 and match the calibrated size")
-        if colors is not None and colors.shape[:2] != shape:
-            raise ValueError("Color image must match the calibrated size")
-        points, valid = self._pass(first, second, np.eye(3))
-        rng = np.random.default_rng(0)
-        for _ in range(self.plane_iterations):
-            plane = _fit_plane(points, rng)
-            if plane is None:
-                break
-            refined, refined_valid = self._pass(first, second, self._plane_homography(*plane))
-            if len(refined) < len(points):
-                break
-            points, valid = refined, refined_valid
-        points = points.astype("<f4")
-        return points if colors is None else (points, colors[valid])
+def sgbm_disparity(left, right, *, num_disparities=256, block_size=5):
+    """Semi-global block matching on rectified BGR images: disparity and validity."""
+    channels = left.shape[2] if left.ndim == 3 else 1
+    matcher = cv2.StereoSGBM_create(
+        minDisparity=0, numDisparities=num_disparities, blockSize=block_size,
+        P1=8 * channels * block_size**2, P2=64 * channels * block_size**2,
+        uniquenessRatio=5, disp12MaxDiff=1, speckleWindowSize=100, speckleRange=2,
+        mode=cv2.STEREO_SGBM_MODE_HH,
+    )
+    disparity = matcher.compute(left, right).astype(np.float32) / 16.0
+    return disparity, disparity > 0
+
+
+def _grow_static(static):
+    """Fill gaps in the mask of what is rigid with the camera, where matching
+    failed on it, and add a margin for its blurry outline."""
+    static = cv2.morphologyEx(static.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((21, 21), np.uint8))
+    return cv2.dilate(static, np.ones((5, 5), np.uint8)).astype(bool)
+
+
+@dataclass
+class Result:
+    points: np.ndarray    # Nx3 float32 in the first camera frame
+    colors: np.ndarray    # Nx3 uint8 BGR from the first image
+    rotation: np.ndarray  # corrected pose, x2 = rotation @ x1 + translation
+    translation: np.ndarray
+    method: str           # method that produced the points (may be a fallback)
+    epipolar_px: float    # median epipolar residual of the matches, nan without matches
+    depth: np.ndarray     # HxW depth of the first view, nan where unknown
+
+
+def reconstruct(
+    first, second, k, rotation, translation, *, method="flow", learned=None,
+    refine_pose_from_images=True, max_depth=30.0, min_parallax_deg=0.5,
+    consistency_px=1.0, epipolar_px=1.0, static_px=1.5,
+    num_disparities=256, block_size=5, stereo_size=(960, 608),
+):
+    """Reconstruct the first view of two undistorted BGR images of one camera.
+
+    `rotation`, `translation`: measured pose with x2 = rotation @ x1 + translation.
+    `learned`: a `xyz_stereo.learned.Models`, required for `s2m2` and `raft`.
+    `stereo_size`: (width, height) of the rectified images `s2m2` matches.
+    Pixels that stay put in the image although the camera moved (`static_px`)
+    belong to something mounted on the camera, e.g. a gripper, and are dropped.
+    """
+    if method not in METHODS:
+        raise ValueError(f"method must be one of {METHODS}")
+    if method in LEARNED and learned is None:
+        raise ValueError(f"method '{method}' needs the learned models")
+    if first.shape != second.shape or first.ndim != 3 or first.dtype != np.uint8:
+        raise ValueError("Both input images must be bgr8 and have the same size")
+    r = np.asarray(rotation, dtype=np.float64)
+    t = np.asarray(translation, dtype=np.float64).reshape(3)
+    if not np.isfinite(t).all() or np.linalg.norm(t) < 1e-9:
+        raise ValueError("Stereo requires a finite, nonzero baseline")
+    if not np.isfinite(max_depth) or max_depth <= 0:
+        raise ValueError("max_depth must be finite and positive")
+    k = np.asarray(k, dtype=np.float64)
+    size = (first.shape[1], first.shape[0])
+    if method not in LEARNED:
+        gray = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in (first, second)]
+
+    def match(homography=None, quick=False):
+        if method in LEARNED:
+            # For the pose alone a shorter, unchecked flow does: the fit is robust.
+            options = {"iterations": 8, "check": False} if quick else {}
+            flow, error = learned.flow(first, second, **options)
+        else:
+            flow, error = dis_flow(*gray, homography)
+        moving = cv2.magnitude(flow[..., 0], flow[..., 1]) > static_px
+        static[(error < consistency_px) & ~moving] = True
+        return flow, (error < consistency_px) & moving
+
+    def pose_from(flow, good):
+        """Corrected pose if the matches support one, and their median residual."""
+        v, u = np.nonzero(good)
+        if len(u) < 500:
+            return r, t, np.nan
+        pick = np.random.default_rng(0).choice(len(u), min(POSE_MATCHES, len(u)), replace=False)
+        x1 = np.c_[u[pick], v[pick]].astype(np.float64)
+        x2 = x1 + flow[v[pick], u[pick]]
+        before = np.median(np.abs(epipolar_residual(k, r, t, x1, x2)))
+        if not refine_pose_from_images:
+            return r, t, before
+        r_new, t_new = refine_pose(k, r, t, x1, x2)
+        after = np.median(np.abs(epipolar_residual(k, r_new, t_new, x1, x2)))
+        return (r_new, t_new, after) if after < before else (r, t, before)
+
+    def flow_depth(flow, good, r, t):
+        depth, residual, parallax = triangulate(k, r, t, flow)
+        keep = good & (np.abs(residual) < epipolar_px) & (parallax > min_parallax_deg)
+        return np.where(keep, depth, np.nan)
+
+    static = np.zeros(size[::-1], dtype=bool)  # seen at rest by any matching pass
+    hidden = None
+    stereo = method in ("s2m2", "sgbm")  # the flow only serves the pose
+    flow, good = match(quick=stereo)
+    if method not in LEARNED and good.mean() < 0.2:
+        # Image motion too large for DIS: pre-warp for a wall facing the camera at
+        # the distance that gives the most matches.
+        k_inv = np.linalg.inv(k)
+        for distance in BOOTSTRAP_DISTANCES:
+            guess = match(k @ (r + np.outer(t, [0, 0, 1.0]) / distance) @ k_inv)
+            if guess[1].sum() > good.sum():
+                flow, good = guess
+    r_fit, t_fit, residual = pose_from(flow, good)
+    used = method
+    if stereo:
+        try:
+            rectification = Rectification(
+                k, r_fit, t_fit, size, canvas=stereo_size if method == "s2m2" else None)
+        except ValueError:
+            used = "raft" if method == "s2m2" else "flow"
+            if method == "s2m2":  # triangulate a checked flow instead
+                flow, good = match()
+                r_fit, t_fit, residual = pose_from(flow, good)
+            depth = flow_depth(flow, good, r_fit, t_fit)
+        else:
+            # What is mounted on the camera contradicts the scene's geometry and
+            # misleads the matcher, so it is blacked out in both views.
+            hidden = _grow_static(static)
+            left, right = rectification.warp(*(np.where(hidden[..., None], np.uint8(0), image)
+                                               for image in (first, second)))
+            if method == "s2m2":
+                disparity, valid = learned.disparity(left, right)
+            else:
+                disparity, valid = sgbm_disparity(
+                    left, right, num_disparities=num_disparities, block_size=block_size)
+            depth = rectification.depth(disparity, valid)
+    else:
+        depth = flow_depth(flow, good, r_fit, t_fit)
+    if method == "flow":
+        # Second pass: pre-warp with the dominant plane, so DIS only sees the parallax.
+        rays = _rays(k, size)
+        points = (rays * depth[..., None])[np.isfinite(depth) & (depth <= max_depth)]
+        plane = _fit_plane(points, np.random.default_rng(0))
+        if plane is not None:
+            normal, distance = plane
+            homography = k @ (r_fit + np.outer(t_fit, normal) / distance) @ np.linalg.inv(k)
+            flow2, good2 = match(homography)
+            r2, t2, residual2 = pose_from(flow2, good2)
+            depth2 = flow_depth(flow2, good2, r2, t2)
+            if np.isfinite(depth2).sum() > np.isfinite(depth).sum():
+                depth, r_fit, t_fit, residual = depth2, r2, t2, residual2
+    static = _grow_static(static) if hidden is None else hidden
+    depth = np.where(static | ~(depth <= max_depth), np.nan, depth)
+    valid = np.isfinite(depth)
+    v, u = np.nonzero(valid)
+    points = (np.c_[u, v, np.ones(len(u))] @ np.linalg.inv(k).T * depth[v, u][:, None]).astype("<f4")
+    return Result(points, first[valid], r_fit, t_fit, used, float(residual), depth)

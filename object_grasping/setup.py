@@ -1,0 +1,15 @@
+from setuptools import find_packages, setup
+
+
+setup(
+    name="object_grasping",
+    version="0.1.0",
+    packages=find_packages(exclude=["test"]),
+    data_files=[
+        ("share/ament_index/resource_index/packages", ["resource/object_grasping"]),
+        ("share/object_grasping", ["package.xml"]),
+        ("share/object_grasping/scripts", ["scripts/setup_models.sh"]),
+    ],
+    install_requires=["setuptools"],
+    entry_points={"console_scripts": ["grasp_ui = object_grasping.app:main"]},
+)

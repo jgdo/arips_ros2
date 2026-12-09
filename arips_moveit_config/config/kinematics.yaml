@@ -10,7 +10,7 @@ arm:
   cost_threshold: 0.001
   
   minimal_displacement_weight: 0.0
-  center_joints_weight: 0.001
+  center_joints_weight: 0.002
   avoid_joint_limits_weight: 0.001
   stop_optimization_on_valid_solution: false
 

@@ -225,7 +225,7 @@
                     <param name="max_position">1.0472</param>
                     <param name="max_velocity_steps">600</param>  <!-- Motor's max velocity in steps/s, model-dependent: STS3215=3400, STS3032=2900 (default: 3400) -->
                     <param name="max_velocity">1.0</param>  <!-- Max velocity limit in rad/s (default: 5.22) -->
-                    <param name="position_center_steps">2048</param>  <!-- Motor step mapped to 0 rad: 0-4095 (default: 4095 → [0, 2π); set to 2048 for [−π, +π]) -->
+                    <param name="position_center_steps">2160</param>  <!-- Motor step mapped to 0 rad: 0-4095 (default: 4095 → [0, 2π); set to 2048 for [−π, +π]) -->
                     <param name="position_multiplicator">-1.0</param>
 
                     <!-- Optional EEPROM parameters (omit any line to preserve the existing EEPROM value): -->

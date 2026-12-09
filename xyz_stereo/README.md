@@ -18,10 +18,12 @@ with the second image's acquisition time.
    publishes the cloud. Calling `trigger_second` again re-uses the same first
    view.
 
-The baseline is the relative translation between both camera poses, expressed
-in the second camera's coordinates. Orientation changes between captures are
-ignored (the relative rotation is assumed to be identity), so keep the camera
-orientation fixed while moving it.
+The relative camera pose (rotation and translation) comes from TF. Because arm
+TF is rarely exact to the pixel, the pose is corrected from the images before
+depth is computed, see [How it works](#how-it-works). Only the baseline
+*length* is taken from TF as is: it sets the metric scale of the cloud, so
+prefer camera moves of 3-5 cm over shorter ones (1 mm of TF error on a 12 mm
+move is an 8 % depth error).
 
 ## Requirements
 
@@ -51,41 +53,117 @@ ros2 service call /trigger_second std_srvs/srv/Empty
 In RViz, add a **PointCloud2** display for `/stereo/points` with **Best Effort**
 reliability. Subscriptions use sensor-data QoS.
 
+## Record scene pairs
+
+With the wrist camera and robot TF running, stop `stereo_cloud` so only the
+recorder answers the two trigger services. From the workspace root with ROS
+Lyrical sourced, on the same ROS domain as the robot:
+
+```bash
+python3 src/arips_ros2/xyz_stereo/record_pairs.py
+```
+
+In another sourced terminal, call `/trigger_first` as shown above, move the
+wrist yourself, then call `/trigger_second`. Start each new pair with
+`/trigger_first`. The recorder does not move the robot or publish a cloud.
+Each `Saved pair` log names a new directory under `xyz_stereo_recording/scene_pairs`
+(override with `--ros-args -p output_dir:=/path/to/recordings`). It contains
+`first.png`, `second.png` and matching JSON files with the acquisition stamp,
+`CameraInfo` and the camera pose in `base_link` at the image stamp. Check the
+recorder log for failures: `std_srvs/srv/Empty` cannot report them to the caller.
+
 ## Parameters
 
 - `image`, `camera_info`: input topics (defaults `image_raw`, `camera_info`).
 - `base_frame`: frame the camera poses are looked up in (default `base_link`).
 - `cloud_topic`: output topic (default `points`).
-- `tf_timeout`: seconds to wait for the camera pose at the image stamp (default 0.5).
+- `tf_timeout`: seconds to wait for the camera pose at the image stamp (default 1.0).
 - `rectified`: input images are undistorted, see above (default `true`).
-- `method`: `flow` (default) or `sgbm`, see below.
+- `method`: `s2m2` (default), `raft`, `sgbm` or `flow`, see below. If the
+  learned models cannot be loaded, the node warns and uses `sgbm`.
+- `s2m2_root`: S2M2 checkout with weights (default `~/.cache/xyz_stereo/s2m2`).
+- `s2m2` only: `stereo_size` (default `[960, 608]`, multiples of 32) is the
+  width and height of the rectified images the network sees. Runtime grows
+  with their area; precision mostly with the width. `[768, 480]` is about a
+  third faster, `[1184, 704]` a little more precise on small objects.
+- `s2m2` only: `tensorrt` (default `true`) runs the network as a TensorRT
+  engine if TensorRT is installed, see below.
+- `refine_pose` (default `true`): correct the TF pose from image matches.
 - `max_depth` defaults to 30.0 meters along the first camera's optical Z axis.
-- `flow` only: `min_parallax_deg` (default 1.0) drops points whose two viewing
-  rays are nearly parallel, e.g. near the epipole; `flow_consistency_px`
-  (default 1.0) is the allowed forward-backward flow mismatch.
-- `sgbm` only: `num_disparities` (default 64, positive multiple of 16),
-  `block_size` (default 5) and `rectification_alpha` (default `0.0`).
+- `raft`, `flow`: `min_parallax_deg` (default 0.5) drops points whose two
+  viewing rays are nearly parallel, e.g. near the epipole.
+- `flow_consistency_px` (default 1.0) is the allowed forward-backward flow
+  mismatch of a match.
+- `sgbm` only: `num_disparities` (default 256, positive multiple of 16) and
+  `block_size` (default 5).
 
 ## How it works
 
-`flow` (default) computes dense DIS optical flow in both directions, keeps
-forward-backward consistent pixels and triangulates them with `R = I` and the
-relative translation `T`. The second image is first pre-warped with the
-homography of the dominant scene plane (RANSAC-fitted to a first pass), so the
-flow only has to recover residual parallax. This works for motion along the
-viewing direction, e.g. a downward-looking wrist camera moved by a vertical
-slider. Very large image motion (roughly more than a third of the image width)
-or textureless regions give no points.
+Every method starts with dense optical flow between the two views (RAFT for
+`s2m2` and `raft`, OpenCV DIS for `sgbm` and `flow`). The matches serve two
+purposes:
 
-`sgbm` uses OpenCV's `stereoRectify` with `R = I` and `T` to line up
-corresponding pixels on rows or columns and runs `StereoSGBM`. It is denser for
-sideways motion but fails with "No valid matching ROI" when the motion is
-mostly along the viewing direction, because the epipole is inside the image.
+- **Pose correction.** Rotation and baseline direction are adjusted so the
+  matches satisfy the epipolar constraint (robust least squares with a weak
+  prior on the TF pose). The log reports the remaining median epipolar
+  residual; around 0.2 px is good, well above 1 px means the views could not
+  be matched.
+- **Camera-fixed parts.** Pixels that do not move in the image although the
+  camera moved belong to something mounted on the camera, such as the gripper,
+  and are removed from the cloud.
 
-Both reconstruct in the first optical frame and shift points by `T` into the
-second optical frame.
+Depth then comes from one of:
+
+- `s2m2` (default, GPU): both views are rectified with the corrected pose and
+  matched by the [S2M2](https://github.com/junhong-3dv/s2m2) stereo network
+  (S variant, 26 M parameters). Dense on low-texture objects, sharp at object
+  edges and insensitive to shadows that move with the arm. The rectified
+  images are stretched to fill `stereo_size`, and camera-fixed parts are
+  blacked out in them, because they contradict the scene's geometry and
+  mislead the network. About 0.13 s per 640x480 pair on an RTX 3090 with
+  TensorRT and 0.17 s without; the log reports the time of every cloud.
+- `raft` (GPU): triangulates the RAFT flow (5 M parameters, bundled with
+  torchvision). Works for any motion, but is smoother and has more holes at
+  thin structures.
+- `sgbm` (CPU): OpenCV semi-global matching on the rectified views. Accurate
+  where it matches, but leaves holes on low-texture surfaces and in shadows.
+- `flow` (CPU): triangulates DIS flow, pre-warped with the dominant scene
+  plane. Sparsest, but needs neither rectification nor a GPU.
+
+Rectification needs the camera to move mostly sideways (less than 50 degrees
+off). For motion along the viewing direction, e.g. a downward-looking camera
+on a vertical slider, `s2m2` falls back to `raft` and `sgbm` to `flow`, with a
+warning. Points are reconstructed in the first optical frame and transformed
+into the second one with the corrected pose.
+
+### Installing the learned models
+
+`s2m2` and `raft` need PyTorch and torchvision with CUDA; RAFT weights are
+downloaded by torchvision on first use. S2M2 code and weights are licensed CC BY-NC 4.0
+(non-commercial) and are fetched separately:
+
+```bash
+git clone https://github.com/junhong-3dv/s2m2 ~/.cache/xyz_stereo/s2m2
+mkdir -p ~/.cache/xyz_stereo/s2m2/weights/pretrain_weights
+curl -L -o ~/.cache/xyz_stereo/s2m2/weights/pretrain_weights/CH128NTR1.pth \
+  https://huggingface.co/minimok/s2m2/resolve/main/CH128NTR1.pth
+```
+
+Optionally install TensorRT, which runs S2M2 about twice as fast as PyTorch
+(pick the package matching PyTorch's CUDA version, `tensorrt-cu12` or
+`tensorrt-cu13`):
+
+```bash
+pip install tensorrt-cu13 onnx onnxscript
+```
+
+The node then builds an engine for the configured `stereo_size` at startup.
+This takes a few minutes, once per `stereo_size`, GPU model and TensorRT
+version; engines (about 0.8 GB each) are kept in `<s2m2_root>/engines`. If TensorRT is missing or
+the build fails, the node logs a warning and runs S2M2 in PyTorch.
 
 ## Tests
 
-Run `python3 -m pytest` from this package directory with NumPy, OpenCV, and
-pytest installed. These tests cover the reconstruction and do not require ROS.
+Run `python3 -m pytest` from this package directory with NumPy, SciPy, OpenCV
+and pytest installed. These tests cover the classical reconstruction and need
+neither ROS nor PyTorch.

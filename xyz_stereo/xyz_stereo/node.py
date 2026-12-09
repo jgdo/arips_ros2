@@ -1,5 +1,7 @@
 """ROS 2 adapter for motion stereo from a single calibrated, moving camera."""
 
+import time
+import warnings
 from array import array
 
 import cv2
@@ -16,7 +18,9 @@ from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
 from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .stereo import MotionStereoReconstructor, StereoReconstructor, rotation_from_xyzw
+from . import stereo
+from .learned import DEFAULT_S2M2_ROOT
+from .stereo import rotation_from_xyzw
 
 
 def _calibration(image, info, rectified):
@@ -47,41 +51,29 @@ def _calibration(image, info, rectified):
 
 
 class Capture:
-    """A triggered view: BGR and mono image, calibration and camera pose in the base frame."""
+    """A triggered view: undistorted BGR image, intrinsics and camera pose in the base frame."""
 
-    def __init__(self, header, size, color, k, d, rotation, translation):
+    def __init__(self, header, color, k, d, rotation, translation):
         self.header = header
-        self.size = size
-        self.color = color
-        self.image = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
+        self.color = cv2.undistort(color, k, d) if np.any(d) else color
         self.k = k
-        self.d = d
         self.rotation = rotation
         self.translation = translation
 
 
-def reconstruct(first, second, method, options):
-    """Return points in the second camera frame, their BGR colors and the baseline T."""
+def reconstruct(first, second, method, options, learned=None):
+    """Return points in the second camera frame, their BGR colors and the stereo result."""
     if first.header.frame_id != second.header.frame_id:
         raise ValueError("Both images must come from the same camera frame")
-    if first.size != second.size:
+    if first.color.shape != second.color.shape:
         raise ValueError("Both images must have the same resolution")
-    # Relative translation in second camera coordinates, p_second = p_first + T.
-    # Orientation changes are ignored (R = I).
+    # Measured relative pose, p_second = r @ p_first + t.
+    r = second.rotation.T @ first.rotation
     t = second.rotation.T @ (first.translation - second.translation)
-    if method == "sgbm":
-        points, colors = StereoReconstructor(
-            first.size, first.k, first.d, second.k, second.d, np.eye(3), t, **options,
-        ).reconstruct(first.image, second.image, first.color)
-    else:
-        first_image, second_image, first_color = (
-            cv2.undistort(image, c.k, c.d) if np.any(c.d) else image
-            for c, image in ((first, first.image), (second, second.image), (first, first.color))
-        )
-        points, colors = MotionStereoReconstructor(first.size, first.k, t, **options).reconstruct(
-            first_image, second_image, first_color,
-        )
-    return (points + t).astype("<f4"), colors, t
+    result = stereo.reconstruct(
+        first.color, second.color, first.k, r, t, method=method, learned=learned, **options)
+    points = result.points @ result.rotation.T + result.translation
+    return points.astype("<f4"), result.colors, result
 
 
 def cloud_message(header, points, colors):
@@ -108,15 +100,18 @@ class StereoCloudNode(Node):
             "camera_info": "camera_info",
             "base_frame": "base_link",
             "cloud_topic": "points",
-            "tf_timeout": 0.5,
+            "tf_timeout": 1.0,
             "rectified": True,
-            "method": "flow",
+            "method": "s2m2",
+            "s2m2_root": DEFAULT_S2M2_ROOT,
+            "stereo_size": [960, 608],
+            "tensorrt": True,
+            "refine_pose": True,
             "max_depth": 30.0,
-            "min_parallax_deg": 1.0,
+            "min_parallax_deg": 0.5,
             "flow_consistency_px": 1.0,
-            "num_disparities": 64,
+            "num_disparities": 256,
             "block_size": 5,
-            "rectification_alpha": 0.0,
         }
         config = {
             key: self.declare_parameter(key, value, ParameterDescriptor(read_only=True)).value
@@ -126,25 +121,50 @@ class StereoCloudNode(Node):
         self.tf_timeout = Duration(seconds=config["tf_timeout"])
         self.rectified = config["rectified"]
         self.method = config["method"]
-        if self.method == "flow":
-            self.options = {
-                "max_depth": config["max_depth"],
-                "min_parallax_deg": config["min_parallax_deg"],
-                "consistency_px": config["flow_consistency_px"],
-            }
-        elif self.method == "sgbm":
-            self.options = {
-                "num_disparities": config["num_disparities"],
-                "block_size": config["block_size"],
-                "max_depth": config["max_depth"],
-                "alpha": config["rectification_alpha"],
-            }
-        else:
-            raise ValueError("method must be 'flow' or 'sgbm'")
+        if self.method not in stereo.METHODS:
+            raise ValueError(f"method must be one of {stereo.METHODS}")
+        if config["num_disparities"] <= 0 or config["num_disparities"] % 16:
+            raise ValueError("num_disparities must be a positive multiple of 16")
+        if config["block_size"] < 1 or config["block_size"] % 2 == 0:
+            raise ValueError("block_size must be odd and positive")
+        stereo_size = tuple(config["stereo_size"])
+        if len(stereo_size) != 2 or any(side < 64 or side % 32 for side in stereo_size):
+            raise ValueError("stereo_size must be [width, height] in multiples of 32")
+        self.options = {
+            "refine_pose_from_images": config["refine_pose"],
+            "max_depth": config["max_depth"],
+            "min_parallax_deg": config["min_parallax_deg"],
+            "consistency_px": config["flow_consistency_px"],
+            "num_disparities": config["num_disparities"],
+            "block_size": config["block_size"],
+            "stereo_size": stereo_size,
+        }
+        self.learned = None
+        if self.method in stereo.LEARNED:
+            try:
+                from .learned import Models
+                self.learned = Models(config["s2m2_root"], tensorrt=config["tensorrt"])
+                self.get_logger().info(
+                    f"Loading '{self.method}' models; building a TensorRT engine for a new "
+                    "stereo_size or GPU takes a few minutes, once")
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", UserWarning)
+                    backend = self.learned.load(self.method, stereo_size)
+                for warning in caught:
+                    if "TensorRT" in str(warning.message):
+                        self.get_logger().warning(str(warning.message))
+                self.get_logger().info(
+                    f"Loaded '{self.method}' models on {self.learned.device}"
+                    + (f", S2M2 runs in {backend}" if backend else ""))
+            except (ImportError, OSError, RuntimeError) as exc:
+                self.get_logger().warning(
+                    f"Cannot use method '{self.method}' ({exc}); falling back to 'sgbm'")
+                self.method, self.learned = "sgbm", None
         self.bridge = CvBridge()
         self.tf = Buffer()
-        # Own spin thread so lookups with a timeout can block inside service callbacks.
-        self.listener = TransformListener(self.tf, self, spin_thread=True)
+        # Private node on its own spin thread so lookups with a timeout keep
+        # receiving TF while service callbacks block on the main executor.
+        self.listener = TransformListener(self.tf, None, spin_thread=True)
         self.cloud = self.create_publisher(PointCloud2, config["cloud_topic"], qos_profile_sensor_data)
         self.latest_image = None
         self.latest_info = None
@@ -175,8 +195,7 @@ class StereoCloudNode(Node):
         q = (tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w)
         t = (tf.translation.x, tf.translation.y, tf.translation.z)
         return Capture(
-            image.header, (image.width, image.height),
-            self.bridge.imgmsg_to_cv2(image, desired_encoding="bgr8"),
+            image.header, self.bridge.imgmsg_to_cv2(image, desired_encoding="bgr8"),
             k, d, rotation_from_xyzw(q), np.asarray(t, dtype=np.float64),
         )
 
@@ -206,15 +225,26 @@ class StereoCloudNode(Node):
 
     def publish_cloud(self):
         first, second = self.first, self.second
+        start = time.perf_counter()
         try:
-            points, colors, t = reconstruct(first, second, self.method, self.options)
-        except (cv2.error, ValueError) as exc:
+            points, colors, result = reconstruct(
+                first, second, self.method, self.options, self.learned)
+        except (cv2.error, ValueError, RuntimeError) as exc:
             self.get_logger().error(f"Stereo reconstruction failed: {exc}")
             return
         self.cloud.publish(cloud_message(second.header, points, colors))
+        baseline = np.linalg.norm(result.translation)
         self.get_logger().info(
-            f"Published {len(points)} points, baseline {np.linalg.norm(t):.3f} m"
+            f"Published {len(points)} points with '{result.method}' in "
+            f"{1000 * (time.perf_counter() - start):.0f} ms, baseline {baseline:.3f} m, "
+            f"epipolar residual {result.epipolar_px:.2f} px"
         )
+        if result.method != self.method:
+            self.get_logger().warning(
+                f"Camera motion cannot be rectified for '{self.method}', used '{result.method}'")
+        if baseline < 0.02:
+            self.get_logger().warning(
+                "Baseline below 2 cm: depth scale depends on millimetre-accurate TF, move further")
 
 
 def main(args=None):
