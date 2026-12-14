@@ -57,8 +57,8 @@ def generate_launch_description():
             'color_enabled': True,
             'color_resolution': LaunchConfiguration('color_resolution'),
             'point_cloud': True,
-            'rgb_point_cloud': True,
-            'point_cloud_in_depth_frame': False,
+            'rgb_point_cloud': False,
+            'point_cloud_in_depth_frame': True,
         }],
     ))
 
