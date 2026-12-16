@@ -7,8 +7,8 @@ odom_preprocessor:
     hold_time: 0.45
     laser_timeout: 0.35
     slip_multiplier: 1000.0
-    position_variance: 0.25
-    yaw_variance: 0.135
+    position_variance: 0.005
+    yaw_variance: 0.003
 
 ekf_filter_node:
   ros__parameters:
@@ -24,8 +24,8 @@ ekf_filter_node:
     # Scans arrive up to ~150 ms behind wheel measurements.
     smooth_lagged_data: true
     history_length: 0.6
-    process_noise_covariance: [0.00005, 0.00005, 0.06, 0.03, 0.03, 0.00005,
-                               0.025, 0.025, 0.04, 0.01, 0.01, 0.02,
+    process_noise_covariance: [0.001, 0.001, 0.06, 0.03, 0.03, 0.002,
+                               0.1, 0.025, 0.04, 0.01, 0.01, 0.5,
                                0.01, 0.01, 0.015]
     odom0: wheel_odom/adjusted
     odom0_queue_size: 30
