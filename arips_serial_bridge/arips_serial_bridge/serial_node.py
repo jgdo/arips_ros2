@@ -68,24 +68,19 @@ class SerialBridgeNode(Node):
 
         self.get_logger().info(f"Opening serial port {port} at {baudrate} baud")
         self.ser = serial.Serial(port, baudrate, timeout=0.1)
+        self._serial_lock = threading.Lock()
 
         # Send two newlines to synchronize the serial connection
         self.ser.write(b"\n\n")
 
-        # Send current ROS timestamp to the device upon connection
-        now = self.get_clock().now().to_msg()
-        ts_line = f"timestamp {now.sec} {now.nanosec}\n"
-        self.ser.write(ts_line.encode("utf-8"))
-        self.get_logger().info(f"Sent timestamp: {now.sec} {now.nanosec}")
+        self._sync_clock()
+        self.create_timer(1.0, self._sync_clock)
 
         # Request subscription list from Arduino
         self.ser.write(b"list_subs\n")
 
         # Dynamic publishers: topic_name -> (publisher, msg_class)
         self._serial_publishers: dict[str, tuple] = {}
-
-        # Lock for serial writes from multiple subscription callbacks
-        self._serial_lock = threading.Lock()
 
         # ROS2 subscriptions (populated dynamically from Arduino response)
         self._ros_subs = []
@@ -96,8 +91,16 @@ class SerialBridgeNode(Node):
         self._reader_thread.start()
 
     # ------------------------------------------------------------------
-    # ROS2 -> Serial (subscriptions)
+    # ROS2 -> Serial
     # ------------------------------------------------------------------
+
+    def _sync_clock(self):
+        with self._serial_lock:
+            now = self.get_clock().now().to_msg()
+            try:
+                self.ser.write(f"timestamp {now.sec} {now.nanosec}\n".encode("utf-8"))
+            except serial.SerialException as exc:
+                self.get_logger().error(f"Clock sync failed: {exc}")
 
     def _send_to_serial(self, topic_name: str, type_str: str, msg):
         line = f"pub {topic_name} {type_str} {msg_to_json(msg)}\n"
