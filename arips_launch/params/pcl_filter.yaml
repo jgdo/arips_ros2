@@ -1,17 +1,10 @@
-voxel_grid:
+ground_filter:
   ros__parameters:
-    filter_field_name: "z"
     filter_limit_min: 0.1
     filter_limit_max: 2.0
-    filter_limit_negative: false
+    xy_limit: 2.5
     leaf_size: 0.03
-
-radius_outlier_removal:
-  ros__parameters:
-    radius_search: 0.08
-    min_neighbors: 3
-
-statistical_outlier_removal:
-  ros__parameters:
-    mean_k: 20
-    stddev: 1.0
+    input_stride: 2
+    frame_stride: 1
+    min_voxel_points: 1
+    min_neighbor_voxels: 4

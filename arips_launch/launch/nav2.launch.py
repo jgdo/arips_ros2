@@ -117,6 +117,16 @@ def generate_launch_description():
         ],
     )
 
+    voxel_markers = Node(
+        package='nav2_costmap_2d',
+        executable='nav2_costmap_2d_markers',
+        remappings=[
+            ('voxel_grid', '/local_costmap/voxel_grid'),
+            ('visualization_marker', '/local_costmap/voxel_markers'),
+        ],
+        output='screen',
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument('odom_topic', default_value='/odom',
                               description='Odometry used by Nav2 (filtered by default)'),
@@ -129,4 +139,5 @@ def generate_launch_description():
         navigation_launch,
         lifecycle_manager,
         lifecycle_manager_composed,
+        voxel_markers,
     ])

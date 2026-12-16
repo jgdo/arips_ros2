@@ -11,6 +11,10 @@
   the fused `/odom` and odometry TF. Nav2 uses `/odom`. Check the launch flags
   before assuming which node owns `odom` → `arips_wheel_center`.
 - [Nav2's local costmap](../../arips_launch/params/nav2.yaml) uses a voxel layer
-  for `/scan` and `/kinect/points2_filtered`, plus an inflation layer. When
+  for lidar and Kinect observations, plus an inflation layer. When
   changing sensor mounts or voxel height, make sure sensor origins remain
   inside the voxel grid so clearing rays can be traced.
+- [Nav2 launch](../../arips_launch/launch/nav2.launch.py) converts the local
+  voxel grid to RViz markers on `/local_costmap/voxel_markers`. Custom Nav2
+  parameter files need `voxel_layer.publish_voxel_map: true` on the local
+  costmap for the marker node to receive data.
