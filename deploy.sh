@@ -1,5 +1,7 @@
 #!/bin/bash
 
+# Deploy the upstream STVL source before the Nav2 config that uses it.
+rsync --numeric-ids -az --delete /home/rosuser/colcon_ws/src/spatio_temporal_voxel_layer/ jgdo@arips:/home/jgdo/colcon_ws/src/spatio_temporal_voxel_layer || exit $?
 rsync --numeric-ids -az --delete /home/rosuser/colcon_ws/src/arips_ros2/ jgdo@arips:/home/jgdo/colcon_ws/src/arips_ros2
 rsync --numeric-ids -az --delete /home/rosuser/colcon_ws/src/arips_models/ jgdo@arips:/home/jgdo/colcon_ws/src/arips_models
 

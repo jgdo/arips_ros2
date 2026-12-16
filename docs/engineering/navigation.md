@@ -10,11 +10,31 @@
   [odometry fusion](../../arips_launch/launch/odom_fusion.launch.py) can publish
   the fused `/odom` and odometry TF. Nav2 uses `/odom`. Check the launch flags
   before assuming which node owns `odom` → `arips_wheel_center`.
-- [Nav2's local costmap](../../arips_launch/params/nav2.yaml) uses a voxel layer
-  for lidar and Kinect observations, plus an inflation layer. When
-  changing sensor mounts or voxel height, make sure sensor origins remain
-  inside the voxel grid so clearing rays can be traced.
-- [Nav2 launch](../../arips_launch/launch/nav2.launch.py) converts the local
-  voxel grid to RViz markers on `/local_costmap/voxel_markers`. Custom Nav2
-  parameter files need `voxel_layer.publish_voxel_map: true` on the local
-  costmap for the marker node to receive data.
+- [Nav2's local costmap](../../arips_launch/params/nav2.yaml) keeps `/dscan`
+  on a 2D obstacle layer for ray-traced clearing. Denoising runs after lidar
+  marking and before the Spatio-Temporal Voxel Layer (STVL) so it does not
+  remove already-filtered Kinect returns that project to non-adjacent cells.
+  Inflation runs after both sensors contribute.
+- STVL uses `depth_camera_link_corrected` as the sensor origin even though
+  the points are expressed in `base_link`. Kinect obstacles expire by time
+  decay; the latest cloud is consumed once so a stopped publisher cannot
+  keep refreshing old marks. Keep the voxel size aligned with the costmap
+  resolution: STVL projects each occupied voxel column into a single cell.
+- STVL publishes occupied voxels as `sensor_msgs/msg/PointCloud2` on
+  `/local_costmap/local_costmap/stvl_layer/voxel_grid`. The `Local voxels` RViz display subscribes
+  directly; the legacy voxel marker converter expects a different type.
+  The stock Lyrical STVL 2.7.0 build does not activate this publisher.
+  The checkout below includes both the publisher fix and the
+  [layer-scoped voxel topic](https://github.com/SteveMacenski/spatio_temporal_voxel_layer/commit/279f067988e803eb0eb4d8668d01ca284c6b60e0).
+  To reproduce it from the workspace root with Lyrical sourced:
+
+  ```sh
+  git clone --branch ros2 https://github.com/SteveMacenski/spatio_temporal_voxel_layer.git src/spatio_temporal_voxel_layer
+  git -C src/spatio_temporal_voxel_layer switch --detach 279f067988e803eb0eb4d8668d01ca284c6b60e0
+  colcon build --packages-select spatio_temporal_voxel_layer
+  source install/setup.bash
+  ```
+
+  [Deployment](../../deploy.sh) syncs the upstream source into the robot
+  workspace. Build `spatio_temporal_voxel_layer` there and source that
+  overlay before restarting Nav2; syncing alone does not update the plugin.

@@ -1,0 +1,8 @@
+<class_libraries>
+  <library path="arips_nav2_costmap_plugins">
+    <class type="arips_nav2_costmap_plugins::SemanticDoorLayer"
+           base_class_type="nav2_costmap_2d::Layer">
+      <description>Costmap2D layer that inpaints semantic map doors as lethal obstacles.</description>
+    </class>
+  </library>
+</class_libraries>

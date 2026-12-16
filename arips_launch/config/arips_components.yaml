@@ -34,7 +34,7 @@ components:
   localization:
     package: arips_launch
     file: launch/localization.launch.py
-    dependencies: [lidar]
+    dependencies: []
   moveit:
     package: arips_moveit_config
     file: launch/move_group.launch.py

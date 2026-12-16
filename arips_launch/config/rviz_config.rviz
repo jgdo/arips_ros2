@@ -1147,17 +1147,24 @@ Visualization Manager:
       Use Fixed Frame: true
       Use rainbow: true
       Value: false
-    - Class: rviz_default_plugins/Marker
+    - Alpha: 1
+      Class: rviz_default_plugins/PointCloud2
+      Color: 255; 128; 0
+      Color Transformer: FlatColor
+      Decay Time: 0
       Enabled: true
       Name: Local voxels
-      Namespaces: true
+      Position Transformer: XYZ
+      Size (m): 0.0125
+      Style: Boxes
       Topic:
-        Depth: 5
+        Depth: 1
         Durability Policy: Volatile
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /local_costmap/voxel_markers
+        Value: /local_costmap/local_costmap/stvl_layer/voxel_grid
+      Use Fixed Frame: true
       Value: true
     - Angle Tolerance: 0.10000000149011612
       Class: rviz_default_plugins/Odometry

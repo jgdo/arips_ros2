@@ -2,13 +2,11 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, SetEnvironmentVariable
 from launch.conditions import IfCondition, UnlessCondition
-from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
-from launch_ros.actions import LoadComposableNodes, Node
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import LoadComposableNodes, Node, SetParameter
 from launch_ros.descriptions import ComposableNode, ParameterFile, ParameterValue
-from launch_ros.substitutions import FindPackageShare
 from nav2_common.launch import RewrittenYaml
 
 
@@ -16,18 +14,25 @@ def generate_launch_description():
     package_share = get_package_share_directory('arips_launch')
 
     use_sim_time = LaunchConfiguration('use_sim_time')
-    # The per-node use_sim_time entries of the params file take precedence over the global
-    # use_sim_time of navigation_launch.py, so rewrite them. Otherwise nav2 runs on wall time
-    # in the simulation and e.g. the velocity smoother drops the sim time stamped commands
-    # of the arips_actions servers as stale.
+    # The per-node use_sim_time entries of the params file take precedence over global
+    # use_sim_time, so rewrite them. Otherwise nav2 runs on wall time in simulation and
+    # e.g. the velocity smoother drops sim-time stamped commands as stale.
     params_file = RewrittenYaml(
         source_file=LaunchConfiguration('params_file'),
         param_rewrites={'use_sim_time': use_sim_time},
         value_rewrites={'/odom': LaunchConfiguration('odom_topic')},
         convert_types=True)
+    configured_params = ParameterFile(params_file, allow_substs=True)
     autostart = LaunchConfiguration('autostart')
     use_respawn = LaunchConfiguration('use_respawn')
     use_composition = LaunchConfiguration('use_composition')
+    log_level = LaunchConfiguration('log_level')
+
+    remappings = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
+
+    stdout_linebuf_envvar = SetEnvironmentVariable(
+        'RCUTILS_LOGGING_BUFFERED_STREAM', '1'
+    )
 
     declare_params_file = DeclareLaunchArgument(
         'params_file',
@@ -48,86 +53,228 @@ def generate_launch_description():
     declare_use_composition = DeclareLaunchArgument(
         'use_composition',
         default_value='false',
-        description='Run all Nav2 nodes in one component container (one process). With '
-                    'separate processes, Fast DDS on this host sometimes never matches some '
-                    'endpoints of nodes that start at the same time, which aborts bringup.')
+        description='Run all Nav2 nodes in one component container (one process).')
+    declare_log_level = DeclareLaunchArgument(
+        'log_level',
+        default_value='info',
+        description='Log level for Nav2 nodes.')
 
-    navigation_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution([
-                FindPackageShare('nav2_bringup'),
-                'launch',
-                'navigation_launch.py',
-            ])
-        ),
-        launch_arguments={
-            'params_file': params_file,
-            'use_sim_time': use_sim_time,
-            'autostart': autostart,
-            'use_respawn': use_respawn,
-            'use_composition': use_composition,
-            'container_name': 'nav2_container',
-        }.items(),
-    )
-
-    # navigation_launch.py loads its nodes into this container when use_composition is
-    # true, but does not start it (only bringup_launch.py does).
     nav2_container = Node(
         condition=IfCondition(use_composition),
         package='rclcpp_components',
         executable='component_container',
         name='nav2_container',
         arguments=['--isolated', '--executor-type', 'single-threaded'],
-        # The params file must be given to the container too: nodes created inside the
-        # components (e.g. the local/global costmaps) only get the container's parameters.
         parameters=[
-            ParameterFile(params_file, allow_substs=True),
+            configured_params,
             {'use_sim_time': ParameterValue(use_sim_time, value_type=bool)},
         ],
         output='screen',
     )
 
-    # nav2_bringup's navigation_launch.py no longer starts a lifecycle manager (only
-    # bringup_launch.py does), so start our own. node_names/bond_timeout come from params_file.
     lifecycle_manager_parameters = [
-        ParameterFile(params_file, allow_substs=True),
+        configured_params,
         {
             'autostart': ParameterValue(autostart, value_type=bool),
             'use_sim_time': ParameterValue(use_sim_time, value_type=bool),
         },
     ]
-    lifecycle_manager = Node(
+
+    load_nodes = GroupAction(
         condition=UnlessCondition(use_composition),
-        package='nav2_lifecycle_manager',
-        executable='lifecycle_manager',
-        name='lifecycle_manager_navigation',
-        output='screen',
-        parameters=lifecycle_manager_parameters,
-    )
-    lifecycle_manager_composed = LoadComposableNodes(
-        condition=IfCondition(use_composition),
-        target_container='/nav2_container',
-        composable_node_descriptions=[
-            ComposableNode(
+        actions=[
+            SetParameter('use_sim_time', ParameterValue(use_sim_time, value_type=bool)),
+            Node(
+                package='nav2_controller',
+                executable='controller_server',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings + [('cmd_vel', 'cmd_vel_nav')],
+            ),
+            Node(
+                package='nav2_smoother',
+                executable='smoother_server',
+                name='smoother_server',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings,
+            ),
+            Node(
+                package='nav2_planner',
+                executable='planner_server',
+                name='planner_server',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings,
+            ),
+            Node(
+                package='nav2_route',
+                executable='route_server',
+                name='route_server',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings,
+            ),
+            Node(
+                package='nav2_behaviors',
+                executable='behavior_server',
+                name='behavior_server',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings + [('cmd_vel', 'cmd_vel_nav')],
+            ),
+            Node(
+                package='nav2_bt_navigator',
+                executable='bt_navigator',
+                name='bt_navigator',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings,
+            ),
+            Node(
+                package='nav2_waypoint_follower',
+                executable='waypoint_follower',
+                name='waypoint_follower',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings,
+            ),
+            Node(
+                package='nav2_velocity_smoother',
+                executable='velocity_smoother',
+                name='velocity_smoother',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings + [('cmd_vel', 'cmd_vel_nav')],
+            ),
+            Node(
+                package='nav2_collision_monitor',
+                executable='collision_monitor',
+                name='collision_monitor',
+                output='screen',
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=['--ros-args', '--log-level', log_level],
+                remappings=remappings,
+            ),
+            Node(
                 package='nav2_lifecycle_manager',
-                plugin='nav2_lifecycle_manager::LifecycleManager',
+                executable='lifecycle_manager',
                 name='lifecycle_manager_navigation',
+                output='screen',
                 parameters=lifecycle_manager_parameters,
             ),
         ],
     )
 
-    voxel_markers = Node(
-        package='nav2_costmap_2d',
-        executable='nav2_costmap_2d_markers',
-        remappings=[
-            ('voxel_grid', '/local_costmap/voxel_grid'),
-            ('visualization_marker', '/local_costmap/voxel_markers'),
+    load_composable_nodes = GroupAction(
+        condition=IfCondition(use_composition),
+        actions=[
+            SetParameter('use_sim_time', ParameterValue(use_sim_time, value_type=bool)),
+            LoadComposableNodes(
+                target_container='/nav2_container',
+                composable_node_descriptions=[
+                    ComposableNode(
+                        package='nav2_controller',
+                        plugin='nav2_controller::ControllerServer',
+                        name='controller_server',
+                        parameters=[configured_params],
+                        remappings=remappings + [('cmd_vel', 'cmd_vel_nav')],
+                    ),
+                    ComposableNode(
+                        package='nav2_smoother',
+                        plugin='nav2_smoother::SmootherServer',
+                        name='smoother_server',
+                        parameters=[configured_params],
+                        remappings=remappings,
+                    ),
+                    ComposableNode(
+                        package='nav2_planner',
+                        plugin='nav2_planner::PlannerServer',
+                        name='planner_server',
+                        parameters=[configured_params],
+                        remappings=remappings,
+                    ),
+                    ComposableNode(
+                        package='nav2_route',
+                        plugin='nav2_route::RouteServer',
+                        name='route_server',
+                        parameters=[configured_params],
+                        remappings=remappings,
+                    ),
+                    ComposableNode(
+                        package='nav2_behaviors',
+                        plugin='behavior_server::BehaviorServer',
+                        name='behavior_server',
+                        parameters=[configured_params],
+                        remappings=remappings + [('cmd_vel', 'cmd_vel_nav')],
+                    ),
+                    ComposableNode(
+                        package='nav2_bt_navigator',
+                        plugin='nav2_bt_navigator::BtNavigator',
+                        name='bt_navigator',
+                        parameters=[configured_params],
+                        remappings=remappings,
+                    ),
+                    ComposableNode(
+                        package='nav2_waypoint_follower',
+                        plugin='nav2_waypoint_follower::WaypointFollower',
+                        name='waypoint_follower',
+                        parameters=[configured_params],
+                        remappings=remappings,
+                    ),
+                    ComposableNode(
+                        package='nav2_velocity_smoother',
+                        plugin='nav2_velocity_smoother::VelocitySmoother',
+                        name='velocity_smoother',
+                        parameters=[configured_params],
+                        remappings=remappings + [('cmd_vel', 'cmd_vel_nav')],
+                    ),
+                    ComposableNode(
+                        package='nav2_collision_monitor',
+                        plugin='nav2_collision_monitor::CollisionMonitor',
+                        name='collision_monitor',
+                        parameters=[configured_params],
+                        remappings=remappings,
+                    ),
+                    ComposableNode(
+                        package='nav2_lifecycle_manager',
+                        plugin='nav2_lifecycle_manager::LifecycleManager',
+                        name='lifecycle_manager_navigation',
+                        parameters=lifecycle_manager_parameters,
+                    ),
+                ],
+            ),
         ],
-        output='screen',
     )
 
     return LaunchDescription([
+        stdout_linebuf_envvar,
         DeclareLaunchArgument('odom_topic', default_value='/odom',
                               description='Odometry used by Nav2 (filtered by default)'),
         declare_params_file,
@@ -135,9 +282,8 @@ def generate_launch_description():
         declare_autostart,
         declare_use_respawn,
         declare_use_composition,
+        declare_log_level,
         nav2_container,
-        navigation_launch,
-        lifecycle_manager,
-        lifecycle_manager_composed,
-        voxel_markers,
+        load_nodes,
+        load_composable_nodes,
     ])
