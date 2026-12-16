@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(arips_odom_fusion)
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+add_executable(odom_preprocessor src/odom_preprocessor.cpp)
+target_compile_features(odom_preprocessor PRIVATE cxx_std_17)
+target_link_libraries(odom_preprocessor PRIVATE rclcpp::rclcpp
+  ${nav_msgs_TARGETS} ${std_msgs_TARGETS})
+install(TARGETS odom_preprocessor DESTINATION lib/${PROJECT_NAME})
+ament_package()

@@ -1,4 +1,4 @@
-"""Launch the Azure Kinect DK driver, also usable from an ssh session.
+"""Launch the Azure Kinect DK driver and point cloud filters over SSH or locally.
 
 The Azure Kinect depth engine needs an OpenGL context, which requires DISPLAY
 and XAUTHORITY of the local graphical (Xwayland/mutter) session. Over ssh these
@@ -9,10 +9,17 @@ import glob
 import os
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, LogInfo, SetEnvironmentVariable
-from launch.substitutions import LaunchConfiguration
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    LogInfo,
+    SetEnvironmentVariable,
+)
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
 
 
 def _find_xauthority():
@@ -60,6 +67,16 @@ def generate_launch_description():
             'rgb_point_cloud': False,
             'point_cloud_in_depth_frame': True,
         }],
+    ))
+
+    actions.append(IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([
+                FindPackageShare('arips_launch'),
+                'launch',
+                'pcl_filter.launch.py',
+            ]),
+        ),
     ))
 
     return LaunchDescription(actions)

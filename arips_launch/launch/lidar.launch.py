@@ -19,6 +19,7 @@ from launch_ros.actions import LifecycleNode
 from launch_ros.actions import Node
 from launch.actions import DeclareLaunchArgument
 from launch.actions import ExecuteProcess
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch.actions import LogInfo
 
@@ -34,6 +35,11 @@ def generate_launch_description():
                                            default_value=os.path.join(
                                                share_dir, 'params', 'X4.yaml'),
                                            description='Path to the ROS2 parameters file to use.')
+    enable_csm_declare = DeclareLaunchArgument(
+        'enable_csm',
+        default_value='true',
+        description='Start the CSM laser scan matcher.',
+    )
 
     # Updated for ROS2 Jazzy - use 'executable' instead of 'node_executable'
     # and 'name' instead of 'node_name', 'namespace' instead of 'node_namespace'
@@ -58,9 +64,10 @@ def generate_launch_description():
                 package='ros2_laser_scan_matcher',
                 executable='laser_scan_matcher',
                 output='screen',
+                condition=IfCondition(LaunchConfiguration('enable_csm')),
                 parameters=[{
                     'publish_odom': '/csm_odom',
-                    'publish_tf': True,
+                    'publish_tf': False,
                     'base_frame': 'arips_wheel_center',
                     'odom_frame': 'odom',
                     'laser_frame': 'laser_frame'
@@ -75,6 +82,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         params_declare,
+        enable_csm_declare,
         enable_publish_tf,
         driver_node,
         tf2_node,

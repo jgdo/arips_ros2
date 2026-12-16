@@ -23,7 +23,7 @@
          on the real robot. Made the root link so diff_drive_controller can publish odom -> arips_wheel_center. -->
     <link name="arips_wheel_center" />
     <joint name="arips_wheel_center_joint" type="fixed">
-        <origin xyz="-0.1 0 0" rpy="0 0 0" />
+        <origin xyz="-0.116 0 0" rpy="0 0 0" />
         <parent link="arips_wheel_center" />
         <child link="base_link" />
     </joint>

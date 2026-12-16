@@ -40,6 +40,7 @@ RUN apt-get update && apt-get upgrade -y \
         ros-${ROS_DISTRO}-moveit \
         ros-${ROS_DISTRO}-joint-state-publisher \
         ros-${ROS_DISTRO}-joint-state-publisher-gui \
+        ros-${ROS_DISTRO}-robot-localization \
         ros-${ROS_DISTRO}-navigation2 \
         ros-${ROS_DISTRO}-nav2-bringup \
         ros-${ROS_DISTRO}-rqt-tf-tree \
@@ -53,7 +54,8 @@ RUN apt-get update && apt-get upgrade -y \
         ros-${ROS_DISTRO}-moveit-servo \
         ros-${ROS_DISTRO}-moveit-py \
         ros-${ROS_DISTRO}-rosbag2-storage-mcap \
-        ros-${ROS_DISTRO}-teleop-twist-joy 
+        ros-${ROS_DISTRO}-teleop-twist-joy \
+        ros-${ROS_DISTRO}-pcl-ros \
     && rm -rf /var/lib/apt/lists/*
 
 RUN apt-get update && sudo apt install -y $(apt-cache search --names-only "^ros-${ROS_DISTRO}-.*-image-transport$" | awk '{print $1}') && rm -rf /var/lib/apt/lists/*

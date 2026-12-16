@@ -1,0 +1,40 @@
+odom_preprocessor:
+  ros__parameters:
+    window: 0.25  # s, normally three scan intervals
+    linear_threshold: 0.075  # m/s
+    angular_threshold: 0.25  # rad/s
+    confirm_time: 0.08
+    hold_time: 0.45
+    laser_timeout: 0.35
+    slip_multiplier: 1000.0
+    position_variance: 0.25
+    yaw_variance: 0.135
+
+ekf_filter_node:
+  ros__parameters:
+    frequency: 50.0
+    sensor_timeout: 0.2
+    two_d_mode: true
+    print_diagnostics: true
+    predict_to_current_time: true
+    odom_frame: odom
+    base_link_frame: arips_wheel_center
+    base_link_frame_output: arips_wheel_center
+    world_frame: odom
+    # Scans arrive up to ~150 ms behind wheel measurements.
+    smooth_lagged_data: true
+    history_length: 0.6
+    process_noise_covariance: [0.00005, 0.00005, 0.06, 0.03, 0.03, 0.00005,
+                               0.025, 0.025, 0.04, 0.01, 0.01, 0.02,
+                               0.01, 0.01, 0.015]
+    odom0: wheel_odom/adjusted
+    odom0_queue_size: 30
+    odom0_config: [false, false, false, false, false, false,
+                   true, true, false, false, false, true,
+                   false, false, false]
+    odom1: csm_odom/adjusted
+    odom1_queue_size: 20
+    odom1_relative: true
+    odom1_config: [true, true, false, false, false, true,
+                   false, false, false, false, false, false,
+                   false, false, false]
