@@ -8,7 +8,12 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>
   <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>tf2_ros</depend>
+  <test_depend>ros2_laser_scan_matcher</test_depend>
   <depend>std_msgs</depend>
+  <test_depend>python3-numpy</test_depend>
+  <test_depend>python3-scipy</test_depend>
   <test_depend>tf2_msgs</test_depend>
   <test_depend>rmw_cyclonedds_cpp</test_depend>
   <test_depend>rosbag2_py</test_depend>

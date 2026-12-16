@@ -6,7 +6,8 @@
   gz_type_name: "gz.msgs.Clock"
   direction: GZ_TO_ROS
 
-- ros_topic_name: "scan"
+# Simulated scans are instantaneous and need no wheel correction.
+- ros_topic_name: "dscan"
   gz_topic_name: "scan"
   ros_type_name: "sensor_msgs/msg/LaserScan"
   gz_type_name: "gz.msgs.LaserScan"
@@ -32,6 +33,13 @@
   direction: GZ_TO_ROS
 
 # Ground truth odometry from the OdometryPublisher system in arips_sim.urdf.xacro
+- ros_topic_name: "odom"
+  gz_topic_name: "ground_truth/odom"
+  ros_type_name: "nav_msgs/msg/Odometry"
+  gz_type_name: "gz.msgs.Odometry"
+  direction: GZ_TO_ROS
+
+# Keep the existing ground-truth alias for dataset consumers.
 - ros_topic_name: "csm_odom"
   gz_topic_name: "ground_truth/odom"
   ros_type_name: "nav_msgs/msg/Odometry"

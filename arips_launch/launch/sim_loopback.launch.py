@@ -44,6 +44,7 @@ def generate_launch_description():
         namespace='',
         output='screen',
         autostart=True,
+        remappings=[('scan', '/dscan')],
         parameters=[
             params_file,
             {'use_sim_time': True},

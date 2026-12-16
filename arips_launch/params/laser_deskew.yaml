@@ -1,0 +1,20 @@
+laser_deskew:
+  ros__parameters:
+    base_frame: arips_wheel_center
+    laser_frame: laser_frame
+    odom_buffer_duration: 1.0
+    max_odom_gap: 0.12
+    # For interpolation-only replay set max_extrapolation to 0 and raise max_wait_time.
+    max_extrapolation: 0.10
+    max_wait_time: 0.03
+    # Physical X4: align wheel pose lookup and CSM odometry in fusion (seconds).
+    # Keep /dscan and /csm_odom on lidar time. In lidar_test_back_forth,
+    # the midpoint reduced median opposite-sweep mismatch from 73.0 mm
+    # (-70 ms public shift) to 10.6 mm across 112 pairs. The -45 ms below
+    # aligns wheel comparisons (no false many_8 slips), not cmd_vel latency.
+    scan_time_offset: -0.045
+    reference_time_fraction: 0.5
+    reverse_scan_time: true  # X4 inverted: true
+    scan_phase_offset: 0.0  # fraction of a full rotation
+    disable_during_slip: true
+    passthrough_on_failure: true

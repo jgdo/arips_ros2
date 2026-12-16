@@ -17,14 +17,13 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch_ros.actions import LifecycleNode
 from launch_ros.actions import Node
-from launch.actions import DeclareLaunchArgument
-from launch.actions import ExecuteProcess
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
-from launch.actions import LogInfo
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import AndSubstitution, IfElseSubstitution, LaunchConfiguration
 
-import lifecycle_msgs.msg
 import os
+import yaml
 
 
 def generate_launch_description():
@@ -49,6 +48,7 @@ def generate_launch_description():
                                 output='screen',
                                 # emulate_tty=True,
                                 parameters=[parameter_file],
+                                remappings=[('scan', '/scan_raw')],
                                 namespace='/',
                                 )
     
@@ -60,10 +60,35 @@ def generate_launch_description():
                                '--frame-id', 'base_link', '--child-frame-id', 'laser_frame'],
                     )
 
+    deskew_params = os.path.join(share_dir, 'params', 'laser_deskew.yaml')
+    with open(deskew_params) as stream:
+        offset = yaml.safe_load(stream)['laser_deskew']['ros__parameters']['scan_time_offset']
+    use_corrected = AndSubstitution(LaunchConfiguration('enable_deskew'),
+                                    LaunchConfiguration('csm_use_deskewed'))
+    fusion_enabled = LaunchConfiguration('enable_odom_fusion')
+    # Scope the include: both launches have a different params_file.
+    fusion = GroupAction(condition=IfCondition(fusion_enabled), actions=[
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(share_dir, 'launch', 'odom_fusion.launch.py')),
+            launch_arguments={
+                'params_file': os.path.join(share_dir, 'params', 'odom_fusion.yaml'),
+                'publish_tf': LaunchConfiguration('publish_tf'),
+                'csm_time_offset': IfElseSubstitution(use_corrected, if_value=str(offset), else_value='0.0'),
+            }.items()),
+    ])
+    deskew_node = Node(
+        package='arips_odom_fusion', executable='laser_deskew_node',
+        name='laser_deskew', output='screen',
+        condition=IfCondition(LaunchConfiguration('enable_deskew')),
+        parameters=[deskew_params],
+    )
+
     csm_node = Node(
                 package='ros2_laser_scan_matcher',
                 executable='laser_scan_matcher',
                 output='screen',
+                remappings=[('scan', IfElseSubstitution(
+                    use_corrected, if_value='/dscan', else_value='/scan_raw'))],
                 condition=IfCondition(LaunchConfiguration('enable_csm')),
                 parameters=[{
                     'publish_odom': '/csm_odom',
@@ -75,7 +100,8 @@ def generate_launch_description():
             )
 
     enable_publish_tf = ExecuteProcess(
-           cmd=['ros2', 'topic', 'pub', '--times', '3',
+        condition=IfCondition(AndSubstitution(fusion_enabled, LaunchConfiguration('publish_tf'))),
+        cmd=['ros2', 'topic', 'pub', '--times', '3',
                '/enable_publish_tf', 'std_msgs/msg/Bool', 'data: false'],
         output='screen',
     )
@@ -83,6 +109,16 @@ def generate_launch_description():
     return LaunchDescription([
         params_declare,
         enable_csm_declare,
+        DeclareLaunchArgument('enable_deskew', default_value='true',
+                              description='Publish /dscan from /scan_raw and wheel odometry.'),
+        DeclareLaunchArgument('csm_use_deskewed', default_value='true',
+                              description='Use /dscan for CSM instead of /scan_raw.'),
+        DeclareLaunchArgument('enable_odom_fusion', default_value='true',
+                              description='Start slip detection and the /odom EKF.'),
+        DeclareLaunchArgument('publish_tf', default_value='true',
+                              description='Let the EKF replace wheel odometry TF.'),
+        fusion,
+        deskew_node,
         enable_publish_tf,
         driver_node,
         tf2_node,

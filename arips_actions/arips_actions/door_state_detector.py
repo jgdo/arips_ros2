@@ -100,7 +100,7 @@ class DoorStateDetector(Node):
             namespace='',
             parameters=[
                 ('map_frame', 'map'),
-                ('scan_topic', 'scan'),
+                ('scan_topic', '/dscan'),
                 # Number of most recent scans that are combined (noise robustness).
                 ('num_scans', 5),
                 # Scans older than this (relative to the newest one) are not used.

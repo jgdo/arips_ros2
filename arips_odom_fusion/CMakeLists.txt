@@ -8,5 +8,11 @@ add_executable(odom_preprocessor src/odom_preprocessor.cpp)
 target_compile_features(odom_preprocessor PRIVATE cxx_std_17)
 target_link_libraries(odom_preprocessor PRIVATE rclcpp::rclcpp
   ${nav_msgs_TARGETS} ${std_msgs_TARGETS})
-install(TARGETS odom_preprocessor DESTINATION lib/${PROJECT_NAME})
+find_package(sensor_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
+add_executable(laser_deskew_node src/laser_deskew.cpp)
+target_compile_features(laser_deskew_node PRIVATE cxx_std_17)
+target_link_libraries(laser_deskew_node PRIVATE rclcpp::rclcpp tf2_ros::tf2_ros
+  ${sensor_msgs_TARGETS} ${nav_msgs_TARGETS} ${std_msgs_TARGETS})
+install(TARGETS laser_deskew_node odom_preprocessor DESTINATION lib/${PROJECT_NAME})
 ament_package()

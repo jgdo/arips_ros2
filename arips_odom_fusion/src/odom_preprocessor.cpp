@@ -59,6 +59,8 @@ private:
     return v;
   }
   const bool enabled_ = declare_parameter("enable_slip_detection", true);
+  const rclcpp::Duration laser_offset_ = rclcpp::Duration::from_seconds(
+    declare_parameter("csm_time_offset", 0.0));
   const double window_ = positive("window", 0.25);
   const double linear_ = positive("linear_threshold", 0.075);
   const double angular_ = positive("angular_threshold", 0.25);
@@ -157,6 +159,11 @@ private:
 
   void laser(Odom & m)
   {
+    // CSM inherits the lidar stamp. Align only the fusion copy with wheel time.
+    if (m.header.stamp.sec < 0) {return;}
+    const rclcpp::Time stamp(m.header.stamp);
+    if (stamp.nanoseconds() + laser_offset_.nanoseconds() < 0) {return;}
+    m.header.stamp = stamp + laser_offset_;
     auto p = pose(m);
     if (!p || wheels_.empty() || std::abs(wheels_.back().t - p->t) > timeout_) {return;}
     // Keep the last accepted sample across detector timeouts: an outlier

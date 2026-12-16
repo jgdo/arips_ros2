@@ -23,7 +23,7 @@ def generate_launch_description():
     params_file = RewrittenYaml(
         source_file=LaunchConfiguration('params_file'),
         param_rewrites={'use_sim_time': use_sim_time},
-        value_rewrites={'/csm_odom': LaunchConfiguration('odom_topic')},
+        value_rewrites={'/odom': LaunchConfiguration('odom_topic')},
         convert_types=True)
     autostart = LaunchConfiguration('autostart')
     use_respawn = LaunchConfiguration('use_respawn')
@@ -118,8 +118,8 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        DeclareLaunchArgument('odom_topic', default_value='/csm_odom',
-                              description='Use /odom when running odom_fusion.launch.py'),
+        DeclareLaunchArgument('odom_topic', default_value='/odom',
+                              description='Odometry used by Nav2 (filtered by default)'),
         declare_params_file,
         declare_use_sim_time,
         declare_autostart,

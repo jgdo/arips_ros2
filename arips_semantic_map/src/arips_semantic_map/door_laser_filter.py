@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Remove laser scan points close to door pivots from the semantic map.
 
-Subscribes to ``scan`` and ``semantic_map`` and publishes ``scan_filtered_semantic``.
+Subscribes to ``/dscan`` and ``semantic_map`` and publishes ``scan_filtered_semantic``.
 Every valid scan point within ``radius`` meters of a door pivot (measured in the
 x/y plane of the semantic map frame) is replaced by NaN, i.e. marked invalid.
 If no semantic map or no transform is available, the scan is forwarded as-is.
@@ -44,7 +44,7 @@ class DoorLaserFilter(Node):
         self.pivots = np.zeros((0, 2))
 
         self.pub = self.create_publisher(LaserScan, 'scan_filtered_semantic', qos_profile_sensor_data)
-        self.create_subscription(LaserScan, 'scan', self._laser_callback, qos_profile_sensor_data)
+        self.create_subscription(LaserScan, '/dscan', self._laser_callback, qos_profile_sensor_data)
         map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(SemanticMap, 'semantic_map', self._semantic_map_callback, map_qos)
 

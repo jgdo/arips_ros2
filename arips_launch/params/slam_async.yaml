@@ -13,7 +13,7 @@ slam_toolbox:
     odom_frame: odom
     map_frame: map
     base_frame: arips_wheel_center
-    scan_topic: /scan
+    scan_topic: /dscan
     use_map_saver: true
     mode: mapping #localization
 
