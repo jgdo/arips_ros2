@@ -9,42 +9,7 @@
       push it fully open, then cross it.
     - push side: grab the handle, unlock it, back out, hold the arm in front of the robot and
       push the door partly open while crossing.
-    Room and approach driving replan periodically and recover from blocked paths by clearing
-    both costmaps, waiting up to 3 s, and replanning.
   -->
-
-  <BehaviorTree ID="ClearWaitRecovery">
-    <RoundRobin name="ClearAndWaitEscalation">
-      <Sequence name="ClearAndWait1s">
-        <ClearEntireCostmap name="ClearLocalCostmap1" service_name="local_costmap/clear_entirely_local_costmap"/>
-        <ClearEntireCostmap name="ClearGlobalCostmap1" service_name="global_costmap/clear_entirely_global_costmap"/>
-        <Wait wait_duration="1.0" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}"/>
-      </Sequence>
-      <Sequence name="ClearAndWait2s">
-        <ClearEntireCostmap name="ClearLocalCostmap2" service_name="local_costmap/clear_entirely_local_costmap"/>
-        <ClearEntireCostmap name="ClearGlobalCostmap2" service_name="global_costmap/clear_entirely_global_costmap"/>
-        <Wait wait_duration="2.0" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}"/>
-      </Sequence>
-      <Sequence name="ClearAndWait3s">
-        <ClearEntireCostmap name="ClearLocalCostmap3" service_name="local_costmap/clear_entirely_local_costmap"/>
-        <ClearEntireCostmap name="ClearGlobalCostmap3" service_name="global_costmap/clear_entirely_global_costmap"/>
-        <Wait wait_duration="3.0" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}"/>
-      </Sequence>
-    </RoundRobin>
-  </BehaviorTree>
-
-  <BehaviorTree ID="NavigateSubGoalWithRecovery">
-    <RecoveryNode number_of_retries="3" name="SubGoalRecovery">
-      <PipelineSequence name="PlanAndFollowSubGoal">
-        <RateController hz="1.0">
-          <ComputePathToPose goal="{target_goal}" path="{path}" planner_id="GridBased" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
-        </RateController>
-        <FollowPath path="{path}" controller_id="{controller_id}" goal_checker_id="{goal_checker_id}" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
-      </PipelineSequence>
-      <SubTree ID="ClearWaitRecovery" _autoremap="true"/>
-    </RecoveryNode>
-  </BehaviorTree>
-
   <BehaviorTree ID="MainTree">
     <Sequence name="ComputeRouteAndFollow">
       <GetCurrentPose
@@ -79,43 +44,36 @@
             <Fallback>
               <Sequence name="FollowSegment">
                 <Sequence name="DriveInRoom" _skipIf="segment_type != 'room'">
+                  <ComputePathToPose goal="{next_goal}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
                   <Script code="door_ahead_checked := false" />
-                  <!-- Replans at 1 Hz while following; if planning or following fails because
-                       the path is blocked, clears both costmaps, waits up to 3 s, and retries.
-                       Ends early (0.9 m before segment end) if the next segment is a closed door. -->
-                  <RecoveryNode number_of_retries="3" name="DriveInRoomRecovery">
-                    <Parallel success_count="1" failure_count="1">
-                      <PipelineSequence name="PlanAndFollowRoom">
-                        <RateController hz="1.0">
-                          <ComputePathToPose goal="{next_goal}" path="{path}" planner_id="GridBased" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
-                        </RateController>
-                        <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
-                      </PipelineSequence>
-                      <!-- RUNNING while the Fallback succeeds; SUCCESS (inverted FAILURE) once the
-                           door ahead is seen closed. The door state is requested only once. -->
-                      <Inverter>
-                        <KeepRunningUntilFailure>
-                          <Fallback name="KeepDrivingUnlessClosedDoorAhead">
-                            <ScriptCondition code="following_segment_type != 'door' || door_ahead_checked" />
-                            <Inverter>
-                              <IsGoalNearby path="{path}" proximity_threshold="0.9"/>
-                            </Inverter>
-                            <Sequence>
-                              <Script code="door_ahead_checked := true" />
-                              <!-- An unknown state (door not observed well enough) keeps driving. -->
-                              <Fallback>
-                                <Inverter>
-                                  <GetDoorState name="CheckDoorAhead" metadata_json="{following_metadata_json}" door_open="{door_ahead_open}" door_angle_deg="{door_angle_deg}" server_timeout="3000" error_msg="{door_state_error_msg}"/>
-                                </Inverter>
-                                <ScriptCondition code="door_ahead_open" />
-                              </Fallback>
-                            </Sequence>
-                          </Fallback>
-                        </KeepRunningUntilFailure>
-                      </Inverter>
-                    </Parallel>
-                    <SubTree ID="ClearWaitRecovery" _autoremap="true"/>
-                  </RecoveryNode>
+                  <!-- Ends when FollowPath ends, or early when the next segment is a door that is
+                       seen closed shortly before the segment end: the door segment then drives to
+                       the grasping approach pose directly instead of first to the segment end. -->
+                  <Parallel success_count="1" failure_count="1">
+                    <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="general_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
+                    <!-- RUNNING while the Fallback succeeds; SUCCESS (inverted FAILURE) once the
+                         door ahead is seen closed. The door state is requested only once. -->
+                    <Inverter>
+                      <KeepRunningUntilFailure>
+                        <Fallback name="KeepDrivingUnlessClosedDoorAhead">
+                          <ScriptCondition code="following_segment_type != 'door' || door_ahead_checked" />
+                          <Inverter>
+                            <IsGoalNearby path="{path}" proximity_threshold="0.9"/>
+                          </Inverter>
+                          <Sequence>
+                            <Script code="door_ahead_checked := true" />
+                            <!-- An unknown state (door not observed well enough) keeps driving. -->
+                            <Fallback>
+                              <Inverter>
+                                <GetDoorState name="CheckDoorAhead" metadata_json="{following_metadata_json}" door_open="{door_ahead_open}" door_angle_deg="{door_angle_deg}" server_timeout="3000" error_msg="{door_state_error_msg}"/>
+                              </Inverter>
+                              <ScriptCondition code="door_ahead_open" />
+                            </Fallback>
+                          </Sequence>
+                        </Fallback>
+                      </KeepRunningUntilFailure>
+                    </Inverter>
+                  </Parallel>
                 </Sequence>
                 <Sequence name="OpenAndCrossDoor" _skipIf="segment_type != 'door'">
                   <!-- Remember where the door segment starts (in front of the door, on the door
@@ -138,7 +96,8 @@
                       push_side="{door_push_side}"
                       server_timeout="3000"
                       error_msg="{door_approach_error_msg}"/>
-                    <SubTree ID="NavigateSubGoalWithRecovery" _autoremap="true" target_goal="{door_approach_pose}" controller_id="PreciseFollowPath" goal_checker_id="precise_goal_checker"/>
+                    <ComputePathToPose goal="{door_approach_pose}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+                    <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="precise_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
                     <GrabDoorHandle server_timeout="3000" error_code_id="{door_error_code}" error_msg="{door_error_msg}"/>
 
                     <!-- Push side: unlock the door with the handle and push it partly open while crossing.
@@ -193,7 +152,8 @@
                            shifted 0.10 m back (away from the door), right at the approach pose the robot
                            got stuck on the door frame while turning. -->
                       <OffsetPose input_pose="{door_approach_pose}" dx="-0.10" output_pose="{door_reapproach_pose}"/>
-                      <SubTree ID="NavigateSubGoalWithRecovery" _autoremap="true" target_goal="{door_reapproach_pose}" controller_id="PreciseFollowPath" goal_checker_id="precise_goal_checker"/>
+                      <ComputePathToPose goal="{door_reapproach_pose}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+                      <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="precise_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
                       <!-- 60 deg: the default 66 deg arc hits the wall behind the robot. -->
                       <DriveAroundPivot metadata_json="{metadata_json}" angle_deg="54.0" server_timeout="3000" error_code_id="{door_error_code}" error_msg="{door_error_msg}"/>
                       <DriveForward server_timeout="3000" error_code_id="{door_error_code}" error_msg="{door_error_msg}"/>
@@ -202,7 +162,8 @@
                            the door) and cross the door from there; the next segment continues from behind the door.
                            Precise checker: DriveForward ends close to door_start_pose, and with the general
                            checker the crossing started off-center. -->
-                      <SubTree ID="NavigateSubGoalWithRecovery" _autoremap="true" target_goal="{door_start_pose}" controller_id="PreciseFollowPath" goal_checker_id="precise_goal_checker"/>
+                      <ComputePathToPose goal="{door_start_pose}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+                      <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="precise_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
                       <!-- Verify that the door really opened (e.g. the gripper may slip off the handle)
                            instead of driving into a closed door. -->
                       <GetDoorState name="VerifyDoorOpened" metadata_json="{metadata_json}" door_open="{door_open}" door_angle_deg="{door_angle_deg}" server_timeout="3000" error_msg="{door_state_error_msg}"/>

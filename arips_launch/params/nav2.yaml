@@ -15,12 +15,14 @@ bt_navigator:
       plugin: nav2_bt_navigator::NavigateThroughPosesNavigator
     default_nav_to_pose_bt_xml: $(find-pkg-share arips_launch)/behavior_trees/door_opening_behavior.xml
     plugin_lib_names: ['arips_nav2_bt_plugins_route_counter', 'arips_nav2_bt_plugins_compute_semantic_route', 'arips_nav2_bt_plugins_pop_next_semantic_route_segment', 'arips_nav2_bt_plugins_cross_door_step', 'arips_nav2_bt_plugins_grab_door_handle', 'arips_nav2_bt_plugins_get_door_grasping_approach_pose', 'arips_nav2_bt_plugins_get_door_state', 'arips_nav2_bt_plugins_drive_around_pivot', 'arips_nav2_bt_plugins_retreat_from_pivot', 'arips_nav2_bt_plugins_drive_forward', 'arips_nav2_bt_plugins_move_arm', 'arips_nav2_bt_plugins_offset_pose']
+    #default_nav_to_pose_bt_xml: $(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml
     default_nav_through_poses_bt_xml: $(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_through_poses_w_replanning_and_recovery.xml
     always_reload_bt_xml: true
-
+    
 controller_server:
   ros__parameters:
     use_sim_time: false
+    # DWB needs measured velocity to avoid circling near goals.
     odom_topic: /odom
     controller_frequency: 20.0
     costmap_update_timeout: 0.3
@@ -30,12 +32,10 @@ controller_server:
     failure_tolerance: 0.3
     progress_checker_plugins: ['progress_checker']
     goal_checker_plugins: ['general_goal_checker', 'precise_goal_checker', 'coarse_goal_checker']
-    path_handler_plugins: ['PathHandler']
-    # MPPI handles general room/hallway driving with 45 ms actuation delay compensation,
-    # explicit accel limits (0.5 m/s^2, 1.5 rad/s^2), and local obstacle avoidance around
-    # Kinect-only obstacles. Graceful is kept as PreciseFollowPath for 3 cm / 2 deg door
-    # handle approach poses.
-    controller_plugins: ['FollowPath', 'PreciseFollowPath']
+    # Graceful reached the door grasp approach pose 30/30 times within 3 cm / 2 deg in sim.
+    # RPP+RotationShim failed ~15% (spun in place near the goal), MPPI 0/10, DWB stopped short.
+    # The RPP and DWB blocks below are kept as unused alternatives (add them here to load them).
+    controller_plugins: ['FollowPath']
     progress_checker:
       plugin: nav2_controller::SimpleProgressChecker
       required_movement_radius: 0.05
@@ -43,158 +43,142 @@ controller_server:
     general_goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
       stateful: true
+      # Room waypoints are intermediate goals. With 0.05 m DWB sometimes circles a goal
+      # at ~10 cm radius and never reaches it.
       xy_goal_tolerance: 0.1
       yaw_goal_tolerance: 0.1
     # Used by door_opening_behavior.xml to reach the door handle approach pose.
+    # The robot stops as soon as it is inside these tolerances, so they are set below the
+    # required 5 cm to leave some margin (RPP + RotationShim reaches them reliably).
     precise_goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
       stateful: true
       xy_goal_tolerance: 0.03
       yaw_goal_tolerance: 0.035
-    # Used by door_opening_behavior.xml for the second approach after pulling the door.
+    # Used by door_opening_behavior.xml for the second approach after pulling the door,
+    # which only needs to be roughly at the approach pose.
     coarse_goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
       stateful: true
       xy_goal_tolerance: 0.2
       yaw_goal_tolerance: 0.35
-    PathHandler:
-      plugin: nav2_controller::FeasiblePathHandler
-      prune_distance: 2.0
-      enforce_path_inversion: false
-      enforce_path_rotation: false
-      inversion_xy_tolerance: 0.2
-      inversion_yaw_tolerance: 0.4
-      minimum_rotation_angle: 0.785
-      reject_unit_path: false
-
-    # Main controller for room and hallway navigation: MPPI with 45 ms command-to-motion
-    # delay modeling, hardware accel/speed limits, and full-footprint trajectory validation.
+    # Unused alternative: RotationShim + Regulated Pure Pursuit. The shim turns in place towards the path
+    # first, and at the end turns in place to the goal heading once the robot is within
+    # the goal checker's xy tolerance. RPP itself steers straight at the path end, so
+    # it converges on the goal position.
+    RPP:
+      plugin: "nav2_rotation_shim_controller::RotationShimController"
+      angular_dist_threshold: 0.6
+      angular_disengage_threshold: 0.3
+      forward_sampling_distance: 0.3
+      rotate_to_heading_angular_vel: 0.4
+      max_angular_accel: 1.0
+      simulate_ahead_time: 1.0
+      rotate_to_goal_heading: true
+      closed_loop: true
+      primary_controller:
+        plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+        max_linear_vel: 0.15
+        lookahead_dist: 0.3
+        min_lookahead_dist: 0.15
+        max_lookahead_dist: 0.6
+        lookahead_time: 1.5
+        use_velocity_scaled_lookahead_dist: false
+        min_approach_linear_velocity: 0.03
+        approach_velocity_scaling_dist: 0.4
+        use_collision_detection: true
+        max_allowed_time_to_collision_up_to_carrot: 1.0
+        use_regulated_linear_velocity_scaling: true
+        use_cost_regulated_linear_velocity_scaling: false
+        regulated_linear_scaling_min_radius: 0.5
+        regulated_linear_scaling_min_speed: 0.05
+        use_fixed_curvature_lookahead: false
+        curvature_lookahead_dist: 0.3
+        # Turn in place when the carrot is more than rotate_to_heading_min_angle off. Without
+        # it, after passing the path end just outside the goal tolerance, the carrot was
+        # behind the robot and RPP drove a forward circle near the wall.
+        use_rotate_to_heading: true
+        rotate_to_heading_min_angle: 0.785
+        rotate_to_heading_angular_vel: 0.4
+        max_angular_accel: 1.0
+        allow_reversing: false
+        max_robot_pose_search_dist: 1.0
+        interpolate_curvature_after_goal: false
+        transform_tolerance: 0.5
+    # Graceful controller: smooth control law that converges on position and heading of
+    # a lookahead pose on the path, rotates in place at start and end.
     FollowPath:
-      plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 40
-      model_dt: 0.05
-      model_delay_vx: 0.045
-      model_delay_vy: 0.0
-      model_delay_wz: 0.045
-      batch_size: 1000
-      open_loop: false
-      ax_max: 0.5
-      ax_min: -0.5
-      ay_max: 0.0
-      ay_min: 0.0
-      az_max: 1.5
-      vx_std: 0.2
-      vy_std: 0.0
-      wz_std: 0.5
-      vx_max: 0.4
-      vx_min: 0.0
-      vy_max: 0.0
-      wz_max: 1.2
-      iteration_count: 1
-      prune_distance: 1.7
-      transform_tolerance: 0.5
-      temperature: 0.3
-      gamma: 0.015
-      motion_model: "diff_drive"
-      diff_drive:
-        plugin: "mppi::DiffDriveMotionModel"
-      visualize: false
-      publish_optimal_trajectory: true
-      regenerate_noises: true
-      TrajectoryVisualizer:
-        trajectory_step: 5
-        time_step: 3
-      TrajectoryValidator:
-        plugin: "mppi::DefaultOptimalTrajectoryValidator"
-        collision_lookahead_time: 1.5
-        consider_footprint: true
-      critics:
-        [
-          "ConstraintCritic",
-          "CostCritic",
-          "GoalCritic",
-          "GoalAngleCritic",
-          "PathAlignCritic",
-          "PathFollowCritic",
-          "PathAngleCritic",
-          "PreferForwardCritic",
-        ]
-      ConstraintCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 4.0
-      GoalCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 8.0
-        threshold_to_consider: 1.4
-      GoalAngleCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 5.0
-        threshold_to_consider: 0.5
-      PreferForwardCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 5.0
-        threshold_to_consider: 0.5
-      CostCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 3.5
-        near_collision_cost: 253
-        critical_cost: 300.0
-        consider_footprint: false
-        collision_cost: 1000000.0
-        near_goal_distance: 0.8
-        trajectory_point_step: 2
-      PathAlignCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 10.0
-        max_path_occupancy_ratio: 0.05
-        trajectory_point_step: 4
-        threshold_to_consider: 0.5
-        offset_from_furthest: 14
-        use_path_orientations: false
-      PathFollowCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 10.0
-        offset_from_furthest: 5
-        threshold_to_consider: 1.4
-      PathAngleCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 3.0
-        offset_from_furthest: 4
-        threshold_to_consider: 0.5
-        max_angle_to_furthest: 0.8
-        mode: 0
-
-    # Precise controller for door handle approach poses (3 cm / 2 deg).
-    # Softer gains than sim defaults to remain well-damped with 45 ms actuation delay.
-    PreciseFollowPath:
       plugin: "nav2_graceful_controller::GracefulController"
       transform_tolerance: 0.5
-      min_lookahead: 0.30
-      max_lookahead: 0.65
-      k_phi: 1.5
-      k_delta: 0.9
+      min_lookahead: 0.25
+      max_lookahead: 0.6
+      k_phi: 2.0
+      k_delta: 1.0
       beta: 0.4
       lambda: 2.0
+      # Fast between goals; within slowdown_radius of the goal the linear speed ramps
+      # down so the precise goal checker (3 cm / 2 deg) is still reached without overshoot.
       v_linear_min: 0.03
       v_linear_max: 0.35
-      v_angular_max: 0.8
-      v_angular_min_in_place: 0.18
-      slowdown_radius: 0.65
+      v_angular_max: 1.0
+      v_angular_min_in_place: 0.2
+      slowdown_radius: 0.6
       initial_rotation: true
       initial_rotation_tolerance: 0.4
       prefer_final_rotation: true
-      rotation_scaling_factor: 0.6
+      rotation_scaling_factor: 0.7
       allow_backward: false
       use_collision_detection: true
       in_place_collision_resolution: 0.1
+    # Unused alternative: previous DWB setup.
+    DWB:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: True
+      min_vel_x: -0.0
+      min_vel_y: 0.0
+      max_vel_x: 0.2
+      max_vel_y: 0.0
+      max_vel_theta: 0.6
+      min_speed_theta: 0.2
+      min_speed_xy: -0.3
+      max_speed_xy: 0.2
+      acc_lim_x: 0.5
+      acc_lim_y: 0.0
+      acc_lim_theta: 1.0
+      decel_lim_x: -2.0
+      decel_lim_y: 0.0
+      decel_lim_theta: -1.4
+      vx_samples: 20
+      vy_samples: 1
+      vtheta_samples: 20
+      # 1.5 s trajectories near goals close to walls all hit obstacles, so DWB stopped short.
+      sim_time: 0.8
+      linear_granularity: 0.025
+      angular_granularity: 0.025
+      transform_tolerance: 0.5
+      xy_goal_tolerance: 0.05
+      trans_stopped_velocity: 0.05
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      # critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      critics: ["RotateToGoal", "Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 0.02
+      PathAlign.scale: 50.0
+      PathAlign.forward_point_distance: 0.1
+      GoalAlign.scale: 50.0
+      GoalAlign.forward_point_distance: 0.1
+      PathDist.scale: 50.0
+      GoalDist.scale: 50.0
+      RotateToGoal.scale: 50.0
+      RotateToGoal.slowing_factor: 5.0
+      # -1 judged the heading at the end of sim_time (1.5 s), which favoured fast turns
+      # that overshot the goal heading.
+      RotateToGoal.lookahead_time: 0.3
+      PreferForward:
+        classname: "dwb_critics::PreferForwardCritic"
+        scale: 10.0
+        penalty: 1.0
+
 
 smoother_server:
   ros__parameters:
@@ -250,7 +234,7 @@ local_costmap:
       stvl_layer:
         plugin: spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer
         enabled: true
-        voxel_size: 0.025  # Match costmap cells; STVL marks one cell per voxel column.
+        voxel_size: 0.0125  # Match costmap cells; STVL marks one cell per voxel column.
         voxel_decay: 3.0
         decay_model: 0  # Linear decay in seconds.
         mark_threshold: 1
@@ -278,8 +262,8 @@ local_costmap:
         door_thickness: 0.0
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 5.0
-        inflation_radius: 0.35
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.3
       always_send_full_costmap: true
 
     local_costmap_client:
@@ -293,7 +277,7 @@ global_costmap:
   global_costmap:
     ros__parameters:
       use_sim_time: false
-      update_frequency: 2.0
+      update_frequency: 1.0
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: arips_wheel_center
@@ -353,8 +337,8 @@ global_costmap:
         door_thickness: 0.0
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 3.5
-        inflation_radius: 0.40
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.4  # NavFn plans for a point robot: keep paths well clear of obstacles (e.g. the open door leaf). Local costmap stays at 0.10.
       always_send_full_costmap: true
 
     global_costmap_client:
@@ -370,21 +354,10 @@ planner_server:
     expected_planner_frequency: 5.0
     planner_plugins: ['GridBased']
     GridBased:
-      plugin: nav2_smac_planner::SmacPlanner2D
+      plugin: nav2_navfn_planner::NavfnPlanner
       tolerance: 0.5
-      downsample_costmap: false
-      downsampling_factor: 1
+      use_astar: false
       allow_unknown: true
-      max_iterations: 1000000
-      max_on_approach_iterations: 1000
-      max_planning_time: 2.0
-      cost_travel_multiplier: 2.0
-      use_final_approach_orientation: false
-      smoother:
-        max_iterations: 1000
-        w_smooth: 0.3
-        w_data: 0.2
-        tolerance: 1.0e-10
 
 route_server:
   ros__parameters:
@@ -406,6 +379,26 @@ route_server:
       plugin: nav2_route::DistanceScorer
     CostmapScorer:
       plugin: nav2_route::CostmapScorer
+
+# Not used by this robot; required because nav2_bringup's navigation_launch.py always starts it.
+docking_server:
+  ros__parameters:
+    use_sim_time: false
+    base_frame: arips_wheel_center
+    fixed_frame: odom
+    odom_topic: /odom
+    controller_frequency: 50.0
+    initial_perception_timeout: 5.0
+    wait_charge_timeout: 5.0
+    dock_approach_timeout: 30.0
+    undock_linear_tolerance: 0.05
+    undock_angular_tolerance: 0.1
+    max_retries: 3
+    dock_backwards: false
+    dock_prestaging_tolerance: 0.5
+    dock_plugins: ['simple_charging_dock']
+    simple_charging_dock:
+      plugin: opennav_docking::SimpleChargingDock
 
 waypoint_follower:
   ros__parameters:
@@ -490,4 +483,4 @@ lifecycle_manager_navigation:
     # many running nodes) is slow enough that the controller_server bond is not seen in time
     # right after the local costmap starts, which aborts the whole bringup.
     bond_timeout: 20.0
-    node_names: ['controller_server', 'smoother_server', 'planner_server', 'route_server', 'behavior_server', 'bt_navigator', 'waypoint_follower', 'velocity_smoother', 'collision_monitor']
+    node_names: ['controller_server', 'smoother_server', 'planner_server', 'route_server', 'behavior_server', 'bt_navigator', 'waypoint_follower', 'velocity_smoother', 'collision_monitor', 'docking_server']
