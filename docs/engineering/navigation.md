@@ -10,6 +10,8 @@
   [odometry fusion](../../arips_launch/launch/odom_fusion.launch.py) can publish
   the fused `/odom` and odometry TF. Nav2 uses `/odom`. Check the launch flags
   before assuming which node owns `odom` → `arips_wheel_center`.
+- [Trajectory comparison](../../arips_scripts/README.md#compare-driven-and-commanded-trajectories)
+  overlays `/odom` and a planar integration of `/cmd_vel` in RViz.
 - [Nav2's local costmap](../../arips_launch/params/nav2.yaml) keeps `/dscan`
   on a 2D obstacle layer for ray-traced clearing. Denoising runs after lidar
   marking and before the Spatio-Temporal Voxel Layer (STVL) so it does not
