@@ -11,7 +11,19 @@
   the fused `/odom` and odometry TF. Nav2 uses `/odom`. Check the launch flags
   before assuming which node owns `odom` → `arips_wheel_center`.
 - [Trajectory comparison](../../arips_scripts/README.md#compare-driven-and-commanded-trajectories)
-  overlays `/odom` and a planar integration of `/cmd_vel` in RViz.
+  overlays `/wheel_odom` and a planar integration of `/cmd_vel` in RViz.
+- [Stage simulation](../../arips_stage/README.md) loads the `map_tuning`
+  occupancy grid as the Stage floorplan, so world coordinates match the map
+  frame. Stage's `localization "odom"` drifts `/odom` and
+  `odom` → `arips_wheel_center`. `stage_ros2` publishes the true pose on
+  `/ground_truth` (not the ROS 1 name `base_pose_ground_truth`).
+  `ground_truth_localizer` broadcasts `map` → `odom` from that pose and
+  `/odom`. Keep the floorplan pose `z` at 0: bitmap walls occupy
+  `[pose.z, pose.z + size.z]`, and the simulated laser is at z = 0.001 m.
+  The robot sets `stack_children 0`, and the local `stage_ros2` ranger TF
+  uses the ranger pose z so `arips_wheel_center` → `laser` stays at z = 0.001.
+  Headless `stage_ros2` must pace updates to `sim_interval`; `World::Run()`
+  otherwise advances the clock hundreds of times faster than wall time.
 - [Nav2's local costmap](../../arips_launch/params/nav2.yaml) keeps `/dscan`
   on a 2D obstacle layer for ray-traced clearing. Denoising runs after lidar
   marking and before the Spatio-Temporal Voxel Layer (STVL) so it does not

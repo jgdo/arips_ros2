@@ -27,8 +27,10 @@ Panels:
         - /Object pregrasp pose1/Topic1
         - /Kinect Filtered1/Topic1
         - /Local voxels1
+        - /Odometry1
         - /Odometry1/Shape1
         - /Odometry1/Covariance1
+        - /Compare odom1/Namespaces1
       Splitter Ratio: 0.4874371886253357
     Tree Height: 509
   - Class: rviz_common/Selection
@@ -49,7 +51,7 @@ Panels:
     Experimental: false
     Name: Time
     SyncMode: 0
-    SyncSource: DepthCloud
+    SyncSource: LaserScan Deskewed
   - Class: nav2_rviz_plugins/Navigation 2
     Name: Navigation 2
 Visualization Manager:
@@ -94,14 +96,8 @@ Visualization Manager:
           Value: false
         claw_passive:
           Value: false
-        depth_camera_link:
-          Value: true
-        depth_camera_link_corrected:
-          Value: true
         door_gripper:
           Value: false
-        imu_link:
-          Value: true
         kinect_link:
           Value: false
         laser_frame:
@@ -120,8 +116,6 @@ Visualization Manager:
           Value: true
         odom:
           Value: true
-        rgb_camera_link:
-          Value: true
         right_wheel:
           Value: false
         tool0:
@@ -136,42 +130,34 @@ Visualization Manager:
       Show Axes: true
       Show Names: false
       Tree:
-        arips_wheel_center:
-          base_link:
-            depth_camera_link_corrected:
-              {}
-            laser_frame:
-              {}
-            left_wheel:
-              right_wheel:
-                alu:
-                  kinect_link:
-                    camera_base:
-                      depth_camera_link:
-                        imu_link:
-                          {}
-                        rgb_camera_link:
-                          {}
-            link_0:
-              link_1:
-                link_2:
-                  link_3:
-                    claw_base:
-                      claw_active:
-                        {}
-                      claw_passive:
-                        {}
-                    door_gripper:
-                      {}
-                    tool0:
-                      {}
-                    wrist_cam_base:
-                      wrist_cam_link:
-                        {}
         map:
-          {}
-        odom:
-          {}
+          odom:
+            arips_wheel_center:
+              base_link:
+                laser_frame:
+                  {}
+                left_wheel:
+                  right_wheel:
+                    alu:
+                      kinect_link:
+                        camera_base:
+                          {}
+                link_0:
+                  link_1:
+                    link_2:
+                      link_3:
+                        claw_base:
+                          claw_active:
+                            {}
+                          claw_passive:
+                            {}
+                        door_gripper:
+                          {}
+                        tool0:
+                          {}
+                        wrist_cam_base:
+                          wrist_cam_link:
+                            {}
       Update Interval: 0
       Value: true
     - Alpha: 0.5
@@ -644,11 +630,12 @@ Visualization Manager:
         Image: true
         InteractiveMarkers: true
         Kinect Filtered: true
+        Kinect points: true
         LaserScan Deskewed: true
         LaserScan raw: true
         Local Footprint: true
         Local costmap: false
-        Marker: true
+        Local voxels: true
         MarkerArray: true
         MotionPlanning: true
         Object pregrasp pose: true
@@ -809,11 +796,12 @@ Visualization Manager:
         Image: true
         InteractiveMarkers: true
         Kinect Filtered: true
+        Kinect points: true
         LaserScan Deskewed: true
         LaserScan raw: true
         Local Footprint: true
         Local costmap: true
-        Marker: true
+        Local voxels: true
         MarkerArray: true
         MotionPlanning: true
         Object pregrasp pose: true
@@ -974,10 +962,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Door Handle Keypoints
-      Namespaces:
-        Value: true
-        door_handle_sonnet/handle_end: true
-        door_handle_sonnet/handle_start: true
+      Namespaces: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -1148,14 +1133,28 @@ Visualization Manager:
       Use rainbow: true
       Value: false
     - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: intensity
       Class: rviz_default_plugins/PointCloud2
       Color: 255; 128; 0
       Color Transformer: FlatColor
       Decay Time: 0
       Enabled: true
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Max Intensity: 4096
+      Min Color: 0; 0; 0
+      Min Intensity: 0
       Name: Local voxels
       Position Transformer: XYZ
-      Size (m): 0.0125
+      Selectable: true
+      Size (Pixels): 3
+      Size (m): 0.012500000186264515
       Style: Boxes
       Topic:
         Depth: 1
@@ -1165,6 +1164,7 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /local_costmap/local_costmap/stvl_layer/voxel_grid
       Use Fixed Frame: true
+      Use rainbow: true
       Value: true
     - Angle Tolerance: 0.10000000149011612
       Class: rviz_default_plugins/Odometry
@@ -1203,7 +1203,7 @@ Visualization Manager:
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /odom
+        Value: /wheel_odom
       Value: false
     - Alpha: 1
       Autocompute Intensity Bounds: false
@@ -1238,6 +1238,59 @@ Visualization Manager:
         Value: /kinect/points2
       Use Fixed Frame: true
       Use rainbow: true
+      Value: false
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Compare odom
+      Namespaces:
+        Value: true
+        commanded: true
+        measured: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /trajectory_comparison
+      Value: true
+    - Angle Tolerance: 0.10000000149011612
+      Class: rviz_default_plugins/Odometry
+      Covariance:
+        Orientation:
+          Alpha: 0.5
+          Color: 255; 255; 127
+          Color Style: Unique
+          Frame: Local
+          Offset: 1
+          Scale: 1
+          Value: true
+        Position:
+          Alpha: 0.30000001192092896
+          Color: 204; 51; 204
+          Scale: 1
+          Value: true
+        Value: true
+      Enabled: false
+      Keep: 100
+      Name: Odometry
+      Position Tolerance: 0.10000000149011612
+      Shape:
+        Alpha: 1
+        Axes Length: 1
+        Axes Radius: 0.10000000149011612
+        Color: 255; 25; 0
+        Head Length: 0.30000001192092896
+        Head Radius: 0.10000000149011612
+        Shaft Length: 1
+        Shaft Radius: 0.05000000074505806
+        Value: Arrow
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /csm_odom
       Value: false
   Enabled: true
   Global Options:
@@ -1337,6 +1390,7 @@ Visualization Manager:
     - Class: arips_semantic_map_rviz/AddDoorTool
     - Class: arips_semantic_map_rviz/AddDoorTool
     - Class: arips_semantic_map_rviz/AddDoorTool
+    - Class: arips_semantic_map_rviz/AddDoorTool
   Transformation:
     Current:
       Class: rviz_default_plugins/TF
@@ -1344,25 +1398,25 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/XYOrbit
-      Distance: 8.147050857543945
+      Distance: 3.141824722290039
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: -0.07415235042572021
-        Y: 1.1003663539886475
+        X: -1.244834065437317
+        Y: 0.12068980932235718
         Z: 2.905726432800293e-06
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.0747967958450317
+      Pitch: 0.9297969937324524
       Target Frame: <Fixed Frame>
       Value: XYOrbit (rviz_default_plugins)
-      Yaw: 5.089241027832031
+      Yaw: 3.629202127456665
     Saved: ~
 Window Geometry:
   Camera:
