@@ -14,36 +14,59 @@ base. The laser scan is published on /dscan (launch argument scan_topic).
 """
 
 import os
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
+    RegisterEventHandler,
+)
 from launch.conditions import IfCondition
+from launch.event_handlers import OnShutdown
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import LifecycleNode, Node, SetParameter
 from launch_ros.substitutions import FindPackageShare
+
+from arips_stage.stage_bitmap import generate_stage_bitmap
 
 
 def world_file(context):
     """world is a name in arips_stage/worlds or a path to a .world file."""
     world = LaunchConfiguration('world').perform(context)
+    worlds_dir = Path(get_package_share_directory('arips_stage')) / 'worlds'
     if os.sep in world or world.endswith('.world'):
-        path = world
+        path = Path(world)
     else:
-        path = os.path.join(
-            get_package_share_directory('arips_stage'), 'worlds', world + '.world')
-        if not os.path.isfile(path):
-            worlds_dir = os.path.dirname(path)
-            available = sorted(
-                os.path.splitext(f)[0] for f in os.listdir(worlds_dir) if f.endswith('.world'))
+        path = worlds_dir / f'{world}.world'
+        if not path.is_file():
+            available = sorted(file.stem for file in worlds_dir.glob('*.world'))
             raise RuntimeError(f"Unknown world '{world}', available: {', '.join(available)}")
-    return [Node(
+
+    actions = []
+    if path.resolve() == (worlds_dir / 'map_tuning.world').resolve():
+        pgm = Path(get_package_share_directory('arips_maps')) / 'maps' / 'map_tuning.pgm'
+        world_dir = TemporaryDirectory(prefix='arips-stage-')
+        generated_world = Path(world_dir.name) / path.name
+        generate_stage_bitmap(pgm, generated_world.with_name('map_tuning_stage.png'))
+        copyfile(path, generated_world)
+        path = generated_world
+
+        def cleanup(_context):
+            world_dir.cleanup()
+
+        actions.append(RegisterEventHandler(OnShutdown(
+            on_shutdown=[OpaqueFunction(function=cleanup)])))
+
+    actions.append(Node(
         package='stage_ros2',
         executable='stage_ros2',
         name='stage',
         output='screen',
         parameters=[{
-            'world_file': path,
+            'world_file': str(path),
             'odom_interval_ms': 20,
             'ranger_interval_ms': 100,
             'use_stamped_velocity': True,
@@ -60,7 +83,8 @@ def world_file(context):
             ('base_scan', LaunchConfiguration('scan_topic').perform(context)),
             ('cmd_vel', '/stage/cmd_vel_raw'),
         ],
-    )]
+    ))
+    return actions
 
 
 def generate_launch_description():

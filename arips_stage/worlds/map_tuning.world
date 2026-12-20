@@ -1,7 +1,7 @@
 # ARIPS robot in the map_tuning map.
 #
-# The floorplan bitmap is generated from arips_maps/maps/map_tuning.pgm
-# (scripts/generate_stage_bitmap.py). The bitmap model is placed so that Stage
+# The launch generates the floorplan bitmap from arips_maps/maps/map_tuning.pgm
+# beside a temporary copy of this world. The bitmap model is placed so that Stage
 # world coordinates match the map frame of map_tuning.yaml
 # (origin [-9.510 -2.408] m, 0.05 m/px, 286x188 px -> 14.3 x 9.4 m):
 # the model sits at the map center [-2.360 2.292] with the map extent as size.

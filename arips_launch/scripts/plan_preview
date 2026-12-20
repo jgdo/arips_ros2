@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Preview a path from the robot's current pose without starting navigation."""
+
+from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import PoseStamped
+from nav2_msgs.action import ComputePathToPose
+from nav_msgs.msg import Path
+import rclpy
+from rclpy.action import ActionClient
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+
+
+class PlanPreview(Node):
+    def __init__(self):
+        super().__init__('plan_preview')
+        # Process goals serially, but let action replies run while the callback awaits them.
+        self.planner = ActionClient(
+            self, ComputePathToPose, 'compute_path_to_pose',
+            callback_group=MutuallyExclusiveCallbackGroup())
+        self.path_pub = self.create_publisher(
+            Path, 'planned_path', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(PoseStamped, 'plan_goal', self.plan, 1)
+
+    async def plan(self, pose):
+        if not self.planner.server_is_ready():
+            self.get_logger().warning('Planner unavailable. Resend the goal when Nav2 is active.')
+            return
+
+        # Let the planner server get the current start pose from TF.
+        goal = ComputePathToPose.Goal(goal=pose, use_start=False, planner_id="SmacPlannerLattice")
+        handle = await self.planner.send_goal_async(goal)
+        if not handle.accepted:
+            self.get_logger().warning('Planner rejected the preview goal.')
+            return
+
+        response = await handle.get_result_async()
+        result = response.result
+        if response.status != GoalStatus.STATUS_SUCCEEDED or not result.path.poses:
+            self.get_logger().warning(f'Planning failed ({result.error_code}): {result.error_msg}')
+            return
+        self.path_pub.publish(result.path)
+        self.get_logger().info(f'Published preview with {len(result.path.poses)} poses.')
+
+
+def main():
+    rclpy.init()
+    node = PlanPreview()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    except RuntimeError:
+        # Shutdown can invalidate the wait set while the executor is spinning.
+        if rclpy.ok():
+            raise
+
+
+if __name__ == '__main__':
+    main()

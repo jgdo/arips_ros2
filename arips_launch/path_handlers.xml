@@ -1,0 +1,5 @@
+<library path="arips_rotation_path_handler">
+  <class type="arips_launch::RotationPathHandler" base_class_type="nav2_core::PathHandler">
+    <description>Hold the exit heading of planned in-place rotations.</description>
+  </class>
+</library>

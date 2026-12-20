@@ -1,0 +1,5 @@
+<library path="arips_lattice_tracking_critic">
+  <class type="mppi::critics::LatticeTrackingCritic" base_class_type="mppi::critics::CriticFunction">
+    <description>Track interpolated lattice positions and headings through the final arc.</description>
+  </class>
+</library>

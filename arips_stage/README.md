@@ -2,8 +2,11 @@
 
 Stage simulation of the ARIPS base in the `map_tuning` map from `arips_maps`.
 
-The world bitmap is generated from `arips_maps/maps/map_tuning.pgm` and placed
-so Stage world coordinates match the map frame. The robot body is the Nav2
+The Stage launch generates its floorplan PNG from the installed
+`arips_maps/maps/map_tuning.pgm` on each launch. It puts the PNG next to a copy
+of the built-in world file in a temporary directory and removes both at
+shutdown. The floorplan is placed so Stage world coordinates match the map
+frame. The robot body is the Nav2
 footprint octagon from `arips_launch/params/nav2.yaml`. The base accepts
 `geometry_msgs/msg/TwistStamped` on `/cmd_vel`.
 
@@ -104,24 +107,32 @@ ros2 launch arips_stage stage_nav2.launch.py
 The [navigation-only launch](launch/stage_nav2.launch.py) uses the shared
 [Nav2 parameters](../arips_launch/params/nav2.yaml) with simulation time.
 It omits the ARIPS behavior tree plugins and selects a [Stage tree](config/navigate_to_pose.xml)
-that plans directly to the goal and replans once per second while following
-the path. It starts no ARIPS action servers. Keep the default `/dscan` topic
-so both costmaps receive the laser data.
+that computes one path at the start of each navigation goal and follows it
+without replanning. It starts no ARIPS action servers. Keep the default
+`/dscan` topic so both costmaps receive the laser data.
 
-To test from the initial pose in `map_tuning`, send a goal 0.45 m ahead
+The Stage Nav2 launch also enables `plan_preview`. While navigation is idle,
+publish a `geometry_msgs/msg/PoseStamped` in the `map` frame to `/plan_goal`
+to plan without driving. In RViz, add a Path display on `/planned_path`
+with Transient Local durability to see the latest successful plan.
+
+To test from the initial pose in `map_tuning`, send this goal in the corridor
 from another terminal on the same ROS domain.
 
 ```sh
 ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
-    "{pose: {header: {frame_id: map}, pose: {position: {x: -1.65, y: 3.4}, orientation: {w: 1.0}}}}"
+    "{pose: {header: {frame_id: map}, pose: {position: {x: -1.4, y: 3.25}, orientation: {w: 1.0}}}}"
 ```
 
-## Regenerating the world bitmap
+## Exporting the world bitmap
+
+After sourcing the workspace, run the same conversion separately to inspect
+the floorplan image.
 
 ```sh
-python3 scripts/generate_stage_bitmap.py \
+python3 -m arips_stage.stage_bitmap \
     ../arips_maps/maps/map_tuning.pgm \
-    worlds/map_tuning_stage.png
+    /tmp/map_tuning_stage.png
 ```
 
-Stage treats pixels darker than 127 as occupied.
+The conversion marks PGM values up to and including 127 as occupied.

@@ -393,7 +393,6 @@ class DatasetRecorder(Node):
     def drive_to(self, pose, step):
         goal = ComputePathToPose.Goal()
         goal.goal = pose
-        goal.planner_id = 'GridBased'
         goal.use_start = False
         result = self.run_action(self._compute_path, goal, 15.0, step, 'path planning')
         if result.status != GoalStatus.STATUS_SUCCEEDED or not result.result.path.poses:

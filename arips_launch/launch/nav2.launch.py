@@ -125,8 +125,18 @@ def generate_launch_description():
         declare_autostart,
         declare_use_respawn,
         declare_use_composition,
+        DeclareLaunchArgument(
+            'enable_plan_preview', default_value='true',
+            description='Start the planning-only /plan_goal listener.'),
         nav2_container,
         navigation_launch,
+        Node(
+            condition=IfCondition(LaunchConfiguration('enable_plan_preview')),
+            package='arips_launch',
+            executable='plan_preview',
+            parameters=[{'use_sim_time': ParameterValue(use_sim_time, value_type=bool)}],
+            output='screen',
+        ),
         lifecycle_manager,
         lifecycle_manager_composed,
     ])

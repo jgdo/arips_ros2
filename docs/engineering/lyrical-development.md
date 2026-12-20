@@ -13,6 +13,10 @@
   `FindPackageShare`. With `--symlink-install`, check where the installed file
   resolves before assuming a source edit is picked up; for example, rebuild
   `arips_web_dashboard` to refresh served web assets.
+  When moving an `ament_python` data file between packages, a dangling symlink
+  under `build/<package>/` can still match a `setup.py` glob and break the next
+  build. Remove the dangling links for the moved file from the build and
+  install directories, then rebuild the affected packages.
 - In `rclpy`, `Node.clients` is read-only and `Future.cancelled()` should be
   checked separately from `done()`. Assign Python floats to quaternion fields.
   A blocking TF lookup inside a callback can starve the same executor that

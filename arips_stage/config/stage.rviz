@@ -5,13 +5,11 @@ Panels:
     Property Tree Widget:
       Expanded:
         - /Global Options1
-        - /TF1
         - /TF1/Frames1
         - /TF1/Tree1
         - /Odom1/Shape1
         - /GroundTruth1/Shape1
         - /Path1
-        - /Local Costmap1
       Splitter Ratio: 0.5
     Tree Height: 588
   - Class: rviz_common/Views
@@ -21,6 +19,12 @@ Panels:
     Splitter Ratio: 0.5
   - Class: nav2_rviz_plugins/Navigation 2
     Name: Navigation 2
+  - Class: rviz_common/Tool Properties
+    Expanded:
+      - /Measure1
+      - /2D Goal Pose1
+    Name: Tool Properties
+    Splitter Ratio: 0.5
 Visualization Manager:
   Class: ""
   Displays:
@@ -42,7 +46,7 @@ Visualization Manager:
       Plane Cell Count: 10
       Reference Frame: <Fixed Frame>
       Value: true
-    - Alpha: 1
+    - Alpha: 0.15000000596046448
       Class: rviz_default_plugins/RobotModel
       Collision Enabled: false
       Description File: ""
@@ -150,21 +154,90 @@ Visualization Manager:
       Value: true
       Visual Enabled: true
     - Class: rviz_default_plugins/TF
-      Enabled: false
+      Enabled: true
       Filter (blacklist): ""
       Filter (whitelist): ""
       Frame Timeout: 15
       Frames:
         All Enabled: false
+        alu:
+          Value: false
+        arips_wheel_center:
+          Value: true
+        base_link:
+          Value: false
+        camera_base:
+          Value: false
+        claw_active:
+          Value: false
+        claw_base:
+          Value: false
+        claw_passive:
+          Value: false
+        door_gripper:
+          Value: false
+        kinect_link:
+          Value: false
+        laser:
+          Value: false
+        left_wheel:
+          Value: false
+        link_0:
+          Value: false
+        link_1:
+          Value: false
+        link_2:
+          Value: false
+        link_3:
+          Value: false
+        map:
+          Value: false
+        odom:
+          Value: false
+        right_wheel:
+          Value: false
+        tool0:
+          Value: false
+        wrist_cam_base:
+          Value: false
+        wrist_cam_link:
+          Value: false
       Marker Scale: 0.5
       Name: TF
-      Show Arrows: true
+      Show Arrows: false
       Show Axes: true
-      Show Names: true
+      Show Names: false
       Tree:
-        {}
+        map:
+          odom:
+            arips_wheel_center:
+              base_link:
+                left_wheel:
+                  right_wheel:
+                    alu:
+                      kinect_link:
+                        camera_base:
+                          {}
+                link_0:
+                  link_1:
+                    link_2:
+                      link_3:
+                        claw_base:
+                          claw_active:
+                            {}
+                          claw_passive:
+                            {}
+                        door_gripper:
+                          {}
+                        tool0:
+                          {}
+                        wrist_cam_base:
+                          wrist_cam_link:
+                            {}
+              laser:
+                {}
       Update Interval: 0
-      Value: false
+      Value: true
     - Alpha: 0.699999988079071
       Binary representation: false
       Binary threshold: 100
@@ -314,10 +387,10 @@ Visualization Manager:
     - Alpha: 1
       Buffer Length: 1
       Class: rviz_default_plugins/Path
-      Color: 25; 255; 0
+      Color: 255; 0; 127
       Enabled: true
-      Head Diameter: 0.30000001192092896
-      Head Length: 0.20000000298023224
+      Head Diameter: 0.029999999329447746
+      Head Length: 0.019999999552965164
       Length: 0.30000001192092896
       Line Style: Lines
       Line Width: 0.029999999329447746
@@ -327,17 +400,53 @@ Visualization Manager:
         Y: 0
         Z: 0
       Pose Color: 255; 85; 255
-      Pose Style: None
+      Pose Style: Arrows
       Radius: 0.029999999329447746
-      Shaft Diameter: 0.10000000149011612
-      Shaft Length: 0.10000000149011612
+      Shaft Diameter: 0.009999999776482582
+      Shaft Length: 0.029999999329447746
       Topic:
         Depth: 5
         Durability Policy: Volatile
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /transformed_global_plan
+        Value: /unsmoothed_plan
+      Value: true
+    - Alpha: 0.699999988079071
+      Binary representation: false
+      Binary threshold: 100
+      Class: rviz_default_plugins/Map
+      Color Scheme: costmap
+      Draw Behind: false
+      Enabled: true
+      Name: Costmap
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /global_costmap/costmap
+      Update Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /global_costmap/costmap_updates
+      Use Timestamp: false
+      Value: true
+    - Alpha: 1
+      Class: rviz_default_plugins/Polygon
+      Color: 25; 255; 0
+      Enabled: true
+      Name: Polygon
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /global_costmap/published_footprint
       Value: true
     - Alpha: 0.699999988079071
       Binary representation: false
@@ -376,6 +485,13 @@ Visualization Manager:
     - Class: rviz_default_plugins/FocusCamera
     - Class: rviz_default_plugins/Measure
       Line color: 128; 128; 0
+    - Class: rviz_default_plugins/SetGoal
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /plan_goal
     - Class: nav2_rviz_plugins/GoalTool
   Transformation:
     Current:
@@ -383,26 +499,21 @@ Visualization Manager:
   Value: true
   Views:
     Current:
-      Class: rviz_default_plugins/Orbit
-      Distance: 4.675384521484375
+      Angle: 0
+      Class: rviz_default_plugins/TopDownOrtho
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
-      Focal Point:
-        X: -1.5158030986785889
-        Y: 1.5439791679382324
-        Z: -1.3383620977401733
-      Focal Shape Fixed Size: true
-      Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.184796690940857
+      Scale: 121.00311279296875
       Target Frame: <Fixed Frame>
-      Value: Orbit (rviz_default_plugins)
-      Yaw: 4.658175945281982
+      Value: TopDownOrtho (rviz_default_plugins)
+      X: -0.851468026638031
+      Y: 3.154686212539673
     Saved: ~
 Window Geometry:
   Displays:
@@ -412,7 +523,9 @@ Window Geometry:
   Hide Right Dock: false
   Navigation 2:
     collapsed: false
-  QMainWindow State: 000000ff00000000fd00000003000000000000015600000416fc0200000008fb0000001200530065006c0065006300740069006f006e00000001e10000009b0000000000000000fb0000001e0054006f006f006c002000500072006f007000650072007400690065007302000001ed000001df00000185000000a3fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb00000018004e0061007600690067006100740069006f006e00200032000000003a000004160000026900ffffff000000010000010f000006a4fc0200000002fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000041000000780000000000000000fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000003000004b0000002ccfc0100000005fb000000100044006900730070006c0061007900730100000000000001c30000015600fffffffb0000000a0056006900650077007301000001c9000002e70000010000fffffffb0000000a0056006900650077007301000002520000025e0000000000000000fb0000000800540069006d00650000000000000004b00000000000000000fb0000000800540069006d00650100000000000004500000000000000000000004b00000041600000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd00000003000000000000015600000416fc0200000007fb0000001200530065006c0065006300740069006f006e00000001e10000009b0000000000000000fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb00000018004e0061007600690067006100740069006f006e00200032000000003a000004160000026900ffffff000000010000010f00000416fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000003000004b0000002ccfc0100000005fb000000100044006900730070006c0061007900730100000000000001ea0000015600fffffffc000001f0000002c00000010000fffffffa000000020200000003fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000000a005600690065007700730100000456000002cc0000009e00fffffffb0000000a0056006900650077007301000002520000025e0000000000000000fb0000000800540069006d00650000000000000004b00000000000000000fb0000000800540069006d00650100000000000004500000000000000000000004b00000041600000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  Tool Properties:
+    collapsed: false
   Views:
     collapsed: false
   Width: 1200

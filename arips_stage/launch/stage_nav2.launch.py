@@ -34,6 +34,7 @@ def launch_navigation(context):
             launch_arguments={
                 'params_file': stage_params.name,
                 'use_sim_time': 'true',
+                'enable_plan_preview': 'true',
             }.items(),
         ),
     ]

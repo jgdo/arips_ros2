@@ -1,0 +1,152 @@
+diff --git a/nav2_smac_planner/include/nav2_smac_planner/types.hpp b/nav2_smac_planner/include/nav2_smac_planner/types.hpp
+index 76b30f0..2b5e2c5 100644
+--- a/nav2_smac_planner/include/nav2_smac_planner/types.hpp
++++ b/nav2_smac_planner/include/nav2_smac_planner/types.hpp
+@@ -175,6 +175,7 @@ struct MotionPrimitive
+   float arc_length;
+   float straight_length;
+   bool left_turn;
++  float extra_cost{0.0f};
+   MotionPoses poses;
+ };
+ 
+diff --git a/nav2_smac_planner/include/nav2_smac_planner/utils.hpp b/nav2_smac_planner/include/nav2_smac_planner/utils.hpp
+index 56fc737..4f6bb6d 100644
+--- a/nav2_smac_planner/include/nav2_smac_planner/utils.hpp
++++ b/nav2_smac_planner/include/nav2_smac_planner/utils.hpp
+@@ -16,6 +16,8 @@
+ #ifndef NAV2_SMAC_PLANNER__UTILS_HPP_
+ #define NAV2_SMAC_PLANNER__UTILS_HPP_
+ 
++#include <cmath>
++#include <stdexcept>
+ #include <vector>
+ #include <memory>
+ #include <string>
+@@ -155,6 +157,10 @@ inline void fromJsonToMotionPrimitive(
+   json.at("arc_length").get_to(motion_primitive.arc_length);
+   json.at("straight_length").get_to(motion_primitive.straight_length);
+   json.at("left_turn").get_to(motion_primitive.left_turn);
++  motion_primitive.extra_cost = json.value("extra_cost", 0.0f);
++  if (!std::isfinite(motion_primitive.extra_cost) || motion_primitive.extra_cost < 0.0f) {
++    throw std::invalid_argument("Motion primitive extra_cost must be finite and nonnegative");
++  }
+ 
+   for (unsigned int i = 0; i < json["poses"].size(); i++) {
+     MotionPose pose;
+diff --git a/nav2_smac_planner/smac_plugin_lattice.xml b/nav2_smac_planner/smac_plugin_lattice.xml
+index 0cfe8c7..40fcc6a 100644
+--- a/nav2_smac_planner/smac_plugin_lattice.xml
++++ b/nav2_smac_planner/smac_plugin_lattice.xml
+@@ -2,4 +2,7 @@
+ 	<class type="nav2_smac_planner::SmacPlannerLattice" base_class_type="nav2_core::GlobalPlanner">
+ 	  <description>State Lattice SMAC planner</description>
+ 	</class>
++	<class name="nav2_smac_planner::WeightedSmacPlannerLattice" type="nav2_smac_planner::SmacPlannerLattice" base_class_type="nav2_core::GlobalPlanner">
++	  <description>State Lattice SMAC planner with per-primitive traversal costs</description>
++	</class>
+ </library>
+diff --git a/nav2_smac_planner/src/node_lattice.cpp b/nav2_smac_planner/src/node_lattice.cpp
+--- a/nav2_smac_planner/src/node_lattice.cpp
++++ b/nav2_smac_planner/src/node_lattice.cpp
+@@ -225,8 +225,8 @@
+   MotionPrimitive * motion_primitive,
+   bool is_backwards)
+ {
+-  // Already found, we can return the result
+-  if (!std::isnan(_cell_cost)) {
++  // Different incoming arcs share an endpoint, but cross different costmap cells.
++  if (!motion_primitive && !std::isnan(_cell_cost)) {
+     return _is_node_valid;
+   }
+ 
+@@ -305,19 +305,15 @@
+             "cost without a known collision cost!");
+   }
+ 
+-  // this is the first node
+   const MotionPrimitive * prim = this->getMotionPrimitive();
+   const MotionPrimitive * transition_prim = child->getMotionPrimitive();
+   const float prim_length =
+     transition_prim->trajectory_length / _ctx->motion_table.lattice_metadata.grid_resolution;
+-  if (prim == nullptr) {
+-    return prim_length;
+-  }
+ 
+   // Pure rotation in place 1 angular bin in either direction
+   if (transition_prim->trajectory_length < 1e-4) {
+     return _ctx->motion_table.rotation_penalty *
+-           (1.0 + _ctx->motion_table.cost_penalty * normalized_cost);
++           (1.0 + _ctx->motion_table.cost_penalty * normalized_cost) + transition_prim->extra_cost;
+   }
+ 
+   float travel_cost = 0.0;
+@@ -336,7 +332,7 @@
+     // New motion is a straight motion, no additional costs to be applied
+     travel_cost = travel_cost_raw;
+   } else {
+-    if (prim->left_turn == transition_prim->left_turn) {
++    if (!prim || prim->left_turn == transition_prim->left_turn) {
+       // Turning motion but keeps in same general direction: encourages to commit to actions
+       travel_cost = travel_cost_raw * _ctx->motion_table.non_straight_penalty;
+     } else {
+@@ -352,7 +348,7 @@
+     travel_cost *= _ctx->motion_table.reverse_penalty;
+   }
+ 
+-  return travel_cost;
++  return travel_cost + transition_prim->extra_cost;
+ }
+ 
+ float NodeLattice::getHeuristicCost(
+diff --git a/nav2_smac_planner/include/nav2_smac_planner/a_star.hpp b/nav2_smac_planner/include/nav2_smac_planner/a_star.hpp
+--- a/nav2_smac_planner/include/nav2_smac_planner/a_star.hpp
++++ b/nav2_smac_planner/include/nav2_smac_planner/a_star.hpp
+@@ -313,6 +313,7 @@
+ 
+   MotionModel _motion_model;
+   NodeHeuristicPair _best_heuristic_node;
++  NodeBasic<NodeT> _best_lattice_approach{0};
+ 
+   GridCollisionChecker * _collision_checker;
+   nav2_costmap_2d::Costmap2D * _costmap;
+diff --git a/nav2_smac_planner/include/nav2_smac_planner/a_star_impl.hpp b/nav2_smac_planner/include/nav2_smac_planner/a_star_impl.hpp
+--- a/nav2_smac_planner/include/nav2_smac_planner/a_star_impl.hpp
++++ b/nav2_smac_planner/include/nav2_smac_planner/a_star_impl.hpp
+@@ -323,8 +323,12 @@
+ bool AStarAlgorithm<NodeT>::getClosestPathWithinTolerance(CoordinateVector & path)
+ {
+   if (_best_heuristic_node.first < getToleranceHeuristic()) {
+-    _graph.at(_best_heuristic_node.second).backtracePath(path);
+-    return true;
++    // A tolerance fallback can select a queued node before getNextNode()
++    // restores its incoming arc. Rejected neighbors may have overwritten it.
++    if constexpr (std::is_base_of_v<NodeLattice, NodeT>) {
++      _best_lattice_approach.processSearchNode();
++    }
++    return _graph.at(_best_heuristic_node.second).backtracePath(path);
+   }
+ 
+   return false;
+@@ -431,7 +435,7 @@
+       // Optimization: Let us find when in tolerance and refine within reason
+       approach_iterations++;
+       if (approach_iterations >= getOnApproachMaxIterations()) {
+-        return _graph.at(_best_heuristic_node.second).backtracePath(path);
++        return getClosestPathWithinTolerance(path);
+       }
+     }
+ 
+@@ -482,6 +486,12 @@
+ {
+   NodeBasic<NodeT> queued_node(node->getIndex());
+   queued_node.populateSearchNode(node);
++  if constexpr (std::is_base_of_v<NodeLattice, NodeT>) {
++    // Refresh on every cheaper approach to the same pose, even if h is unchanged.
++    if (node->getIndex() == _best_heuristic_node.second) {
++      _best_lattice_approach.populateSearchNode(node);
++    }
++  }
+   _queue.emplace(cost, queued_node);
+ }
+ 
