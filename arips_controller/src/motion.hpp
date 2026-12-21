@@ -170,6 +170,7 @@ public:
   explicit Tracker(const std::vector<Pose> & path = {}) : segments_(
       std::make_shared<const std::vector<Segment>>(split(path))) {}
 
+  bool done() const {return active_ >= segments_->size();}
   double remaining() const {return remaining_;}
 
   Velocity step(Pose robot, const Limits & limits, Pose * lookahead = nullptr)
@@ -238,7 +239,8 @@ struct Rollout
   template<class Collision, class Near = bool (*)(Pose)>
   RolloutResult select(
     Tracker & tracker, Pose start, Limits limits, Collision collides,
-    Near near_obstacle = [](Pose) {return false;}) const
+    Near near_obstacle = [](Pose) {return false;},
+    std::vector<Velocity> * preview = nullptr) const
   {
     RolloutResult result;
     result.trajectory.push_back(start);
@@ -261,6 +263,7 @@ struct Rollout
       result.targets.push_back(target);
       // Keep just the final trial so RViz never joins separate trajectories.
       result.trajectory.resize(1);
+      if (preview) {preview->clear();}
       Tracker simulation = first;
       Pose pose = start;
       Velocity velocity = initial;
@@ -275,6 +278,7 @@ struct Rollout
           break;
         }
         result.trajectory.push_back(pose);
+        if (preview) {preview->push_back(velocity);}
         if (collides(pose)) {
           if (retries >= halvings) {
             return result;

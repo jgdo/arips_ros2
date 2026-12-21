@@ -15,7 +15,6 @@ base. The laser scan is published on /dscan (launch argument scan_topic).
 
 import os
 from pathlib import Path
-from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from ament_index_python.packages import get_package_share_directory
@@ -51,7 +50,10 @@ def world_file(context):
         world_dir = TemporaryDirectory(prefix='arips-stage-')
         generated_world = Path(world_dir.name) / path.name
         generate_stage_bitmap(pgm, generated_world.with_name('map_tuning_stage.png'))
-        copyfile(path, generated_world)
+        model = path.read_text()
+        if not IfCondition(LaunchConfiguration('odom_drift')).evaluate(context):
+            model = model.replace('odom_error [0.05 0.0 0.0 0.05]', 'odom_error [0 0 0 0]')
+        generated_world.write_text(model)
         path = generated_world
 
         def cleanup(_context):
@@ -170,6 +172,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'scan_topic', default_value='/dscan',
             description='Topic for the simulated laser scan'),
+        DeclareLaunchArgument(
+            'odom_drift', default_value='true',
+            description='Enable simulated wheel drift in the built-in map_tuning world'),
         OpaqueFunction(function=world_file),
         cmd_vel_delay,
         static_tf_wheel_center_to_base_link,

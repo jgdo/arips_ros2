@@ -1,0 +1,5 @@
+<library path="precise_lattice">
+  <class type="arips_controller::PreciseLattice" base_class_type="nav2_core::GlobalPlanner">
+    <description>Stage lattice path with exact start and goal poses.</description>
+  </class>
+</library>

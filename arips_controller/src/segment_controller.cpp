@@ -1,0 +1,622 @@
+#include "arc_preview.hpp"
+#include "collision.hpp"
+#include "parameters.hpp"
+#include "segment_queue.hpp"
+
+#include <arips_base_msgs/msg/geo_segment.hpp>
+#include <arips_base_msgs/msg/geo_segment_progress.hpp>
+#include <nav2_costmap_2d/costmap_2d_ros.hpp>
+#include <nav2_ros_common/node_thread.hpp>
+#include <nav2_msgs/action/follow_path.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/u_int32.hpp>
+#include <std_srvs/srv/set_bool.hpp>
+#include <tf2/utils.hpp>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+
+namespace arips_controller
+{
+using Action = nav2_msgs::action::FollowPath;
+using Goal = rclcpp_action::ServerGoalHandle<Action>;
+using Result = Action::Result;
+using Command = arips_base_msgs::msg::GeoSegment;
+using Progress = arips_base_msgs::msg::GeoSegmentProgress;
+using Odom = nav_msgs::msg::Odometry;
+using Twist = geometry_msgs::msg::TwistStamped;
+using State = std_msgs::msg::Bool;
+using Steps = std_msgs::msg::UInt32;
+using Pause = std_srvs::srv::SetBool;
+using Return = nav2::CallbackReturn;
+using Map = nav2_costmap_2d::Costmap2DROS;
+
+class Server : public nav2::LifecycleNode
+{
+  using Preview = visualization_msgs::msg::MarkerArray;
+  using Path = nav_msgs::msg::Path;
+  nav2::Publisher<Preview>::SharedPtr preview_;
+  nav2::Subscription<Path>::SharedPtr path_sub_;
+  std::optional<Tracker> idle_tracker_;
+  size_t displayed_ = 0;
+  Settings config_;
+  std::shared_ptr<Map> map_;
+  std::unique_ptr<nav2::NodeThread> thread_;
+  nav2::Publisher<Command>::SharedPtr commands_;
+  nav2::Publisher<State>::SharedPtr state_;
+  nav2::Subscription<Odom>::SharedPtr odom_sub_;
+  nav2::Subscription<Progress>::SharedPtr progress_sub_;
+  nav2::Subscription<Twist>::SharedPtr twist_sub_;
+  nav2::Subscription<Steps>::SharedPtr step_sub_;
+  rclcpp::Service<Pause>::SharedPtr pause_;
+  rclcpp_action::Server<Action>::SharedPtr action_;
+  rclcpp::TimerBase::SharedPtr timer_;
+  std::shared_ptr<Goal> goal_;
+  Odom::ConstSharedPtr odom_, latest_;
+  Progress::ConstSharedPtr progress_, report_;
+  SegmentQueue queue_;
+  Tracker tracker_;
+  std::string frame_;
+  Pose endpoint_{};
+  bool active_ = false, paused_ = false, pausing_ = false, replacing_ = false;
+  bool started_ = false, draining_ = false;
+  std::optional<uint32_t> steps_;
+  int32_t next_ = 1;
+  double wait_until_ = 0, blocked_since_ = 0;
+
+public:
+  Server() : LifecycleNode("segment_controller") {}
+
+  Return on_configure(const rclcpp_lifecycle::State &) override
+  {
+    Parameters params("FollowPath");
+    std::vector<rclcpp::Parameter> values;
+    config_.visit("FollowPath.", [&](const std::string & key, auto value) {
+      values.emplace_back(key, declare_or_get_parameter(key, value));
+    });
+    const auto error = params.update(values, true);
+    if (!error.empty()) {
+      RCLCPP_ERROR(get_logger(), "%s", error.c_str());
+      return Return::FAILURE;
+    }
+    config_ = params.snapshot();
+    config_.rollout.period = arc_time;
+    // Keep the child lifecycle node alive across cleanup/reconfigure, like
+    // Nav2's planner server. Cleanup releases the layers, not the node.
+    if (!map_) {
+      map_ = std::make_shared<Map>(
+        "local_costmap", get_namespace(), get_parameter("use_sim_time").as_bool());
+    }
+    map_->configure();
+    thread_ = std::make_unique<nav2::NodeThread>(map_);
+    preview_ = create_publisher<Preview>("arips_controller/arc_preview", rclcpp::QoS(1));
+    path_sub_ = create_subscription<Path>("planned_path", [this](Path::ConstSharedPtr path) {
+      if (goal_) {return;}
+      idle_tracker_.reset();
+      auto points = pathPoints(*path);
+      if (points.empty() || path->header.frame_id.empty()) {return;}
+      frame_ = path->header.frame_id;
+      idle_tracker_.emplace(points);
+    }, rclcpp::QoS(1).transient_local());
+    commands_ = create_publisher<Command>("gseg");
+    state_ = create_publisher<State>("arips_controller/paused", rclcpp::QoS(1).transient_local());
+    odom_sub_ = create_subscription<Odom>("odom", [this](Odom::ConstSharedPtr msg) {
+      latest_ = msg;
+      synchronize();
+    });
+    progress_sub_ = create_subscription<Progress>("gseg_progress", [this](Progress::ConstSharedPtr msg) {
+      report_ = msg;
+      synchronize();
+    });
+    twist_sub_ = create_subscription<Twist>("cmd_vel", [this](Twist::ConstSharedPtr) {
+      if (goal_ && !paused_) {
+        finish(Result::FAILED_TO_MAKE_PROGRESS, "cmd_vel takeover");
+      }
+    }, rclcpp::SensorDataQoS());
+    step_sub_ = create_subscription<Steps>("arips_controller/step", [this](Steps::ConstSharedPtr msg) {
+      if (goal_ && paused_ && msg->data) {
+        steps_ = msg->data;
+        setPaused(false);
+      }
+    });
+    pause_ = rclcpp_lifecycle::LifecycleNode::create_service<Pause>("arips_controller/set_paused",
+      [this](Pause::Request::SharedPtr req, Pause::Response::SharedPtr res) {
+        res->success = active_ && (req->data || !pausing_);
+        if (!res->success) {return;}
+        if (req->data && !paused_ && !pausing_) {
+          requestPause();
+        } else if (!req->data) {
+          steps_.reset();
+          setPaused(false);
+        }
+      });
+    action_ = rclcpp_action::create_server<Action>(this, "follow_path",
+      [this](const auto &, auto) {
+        return active_ ? rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE :
+               rclcpp_action::GoalResponse::REJECT;
+      },
+      [](auto) {return rclcpp_action::CancelResponse::ACCEPT;},
+      [this](std::shared_ptr<Goal> goal) {accept(goal);});
+    return Return::SUCCESS;
+  }
+
+  Return on_activate(const rclcpp_lifecycle::State &) override
+  {
+    map_->activate();
+    preview_->on_activate();
+    commands_->on_activate();
+    state_->on_activate();
+    active_ = true;
+    setPaused(false);
+    timer_ = create_timer(std::chrono::duration<double>(1 / config_.frequency), [this] {
+      cycle();
+      updatePreview();
+    });
+    createBond();
+    return Return::SUCCESS;
+  }
+
+  Return on_deactivate(const rclcpp_lifecycle::State &) override
+  {
+    active_ = false;
+    timer_.reset();
+    if (goal_) {
+      brake("deactivated");
+      finish(Result::UNKNOWN, "deactivated");
+    }
+    idle_tracker_.reset();
+    clearPreview();
+    preview_->on_deactivate();
+    commands_->on_deactivate();
+    state_->on_deactivate();
+    map_->deactivate();
+    destroyBond();
+    return Return::SUCCESS;
+  }
+
+  Return on_cleanup(const rclcpp_lifecycle::State &) override
+  {
+    action_.reset();
+    pause_.reset();
+    step_sub_.reset();
+    twist_sub_.reset();
+    progress_sub_.reset();
+    odom_sub_.reset();
+    state_.reset();
+    path_sub_.reset();
+    preview_.reset();
+    commands_.reset();
+    map_->cleanup();
+    thread_.reset();
+    return Return::SUCCESS;
+  }
+
+private:
+  void synchronize()
+  {
+    if (latest_ && report_ && latest_->header.stamp == report_->header.stamp) {
+      odom_ = latest_;
+      progress_ = report_;
+    }
+  }
+
+  void setPaused(bool value)
+  {
+    paused_ = value;
+    pausing_ = false;
+    State msg;
+    msg.data = value;
+    state_->publish(msg);
+  }
+
+  void finish(uint16_t code, const char * reason)
+  {
+    auto result = std::make_shared<Result>();
+    result->error_code = code;
+    result->error_msg = reason;
+    if (goal_->is_canceling()) {
+      goal_->canceled(result);
+    } else if (code) {
+      goal_->abort(result);
+    } else {
+      goal_->succeed(result);
+    }
+    RCLCPP_INFO(get_logger(), "FollowPath ended: %s", reason);
+    goal_.reset();
+    queue_.arcs.clear();
+    steps_.reset();
+    pausing_ = replacing_ = draining_ = started_ = false;
+  }
+
+  static std::vector<Pose> pathPoints(const Path & path)
+  {
+    std::vector<Pose> points;
+    for (const auto & p : path.poses) {
+      const auto & pos = p.pose.position;
+      const double yaw = tf2::getYaw(p.pose.orientation);
+      if ((!p.header.frame_id.empty() && p.header.frame_id != path.header.frame_id) ||
+        !std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(yaw))
+      {
+        points.clear();
+        break;
+      }
+      points.push_back({pos.x, pos.y, yaw});
+    }
+    return points;
+  }
+
+  void accept(std::shared_ptr<Goal> goal)
+  {
+    const auto & id = goal->get_goal()->controller_id;
+    if (!id.empty() && id != "FollowPath") {
+      auto error = std::make_shared<Result>();
+      error->error_code = Result::INVALID_CONTROLLER;
+      error->error_msg = "unknown controller: " + id;
+      goal->abort(error);
+      return;
+    }
+    if (goal_) {
+      auto old = std::make_shared<Result>();
+      old->error_msg = "preempted";
+      if (goal_->is_canceling()) {goal_->canceled(old);} else {goal_->abort(old);}
+    }
+    goal_ = goal;
+    const auto & path = goal_->get_goal()->path;
+    frame_ = path.header.frame_id;
+    idle_tracker_.reset();
+    auto points = pathPoints(path);
+    if (points.empty() || frame_.empty()) {
+      brake("invalid path");
+      finish(Result::INVALID_PATH, "invalid path");
+      return;
+    }
+    endpoint_ = points.back();
+    tracker_ = Tracker(points);
+    steps_.reset();
+    draining_ = false;
+    replacing_ = !queue_.arcs.empty();
+    blocked_since_ = 0;
+  }
+
+  void send(Command cmd, const char * reason)
+  {
+    commands_->publish(cmd);
+    RCLCPP_INFO(get_logger(), "%s id=%d after=%d cut=%.5f v=%.4f w=%.4f",
+      reason, cmd.id, cmd.after_id, cmd.after_completion_fraction, cmd.linear, cmd.rot);
+  }
+
+  void brake(const char * reason)
+  {
+    send(Command{}, reason);
+    queue_.arcs.clear();
+    wait_until_ = now().seconds() + config_.latency + 0.02;
+    replacing_ = started_ = draining_ = false;
+  }
+
+  double speed() const
+  {
+    const auto & v = odom_->twist.twist;
+    return peak({v.linear.x, v.angular.z}, config_.width);
+  }
+
+  double stamp() const {return rclcpp::Time(progress_->header.stamp).seconds();}
+
+  // Retire only acknowledged arcs. A stale idle sample while the first
+  // command is in flight must not trigger a duplicate batch.
+  bool retire()
+  {
+    auto & arcs = queue_.arcs;
+    if (arcs.empty()) {return progress_->id < 0 && speed() < 1e-4 && stamp() >= wait_until_;}
+    if (progress_->id < 0) {
+      if (!started_) {
+        if (stamp() >= wait_until_) {
+          brake("no segment acknowledgment");
+          finish(Result::CONTROLLER_TIMED_OUT, "no segment acknowledgment");
+        }
+        return false;
+      }
+      if (speed() >= 1e-4) {return false;}
+      if (started_ && !replacing_) {tracker_ = arcs.back().cursor;}
+      arcs.clear();
+      replacing_ = started_ = draining_ = false;
+      return true;
+    }
+    const auto it = std::find_if(arcs.begin(), arcs.end(),
+      [this](const Arc & a) {return a.id == progress_->id;});
+    if (it == arcs.end()) {
+      brake("unrecognized feedback");
+      return false;
+    }
+    if (!started_ || it != arcs.begin()) {
+      RCLCPP_INFO(get_logger(), "executing id=%d", it->id);
+    }
+    started_ = true;
+    arcs.erase(arcs.begin(), it);
+    arcs.front().start = std::clamp<double>(progress_->progress_fraction, 0, arcs.front().end);
+    if (!replacing_) {tracker_ = arcs.front().cursor;}
+    return false;
+  }
+
+  void requestPause()
+  {
+    steps_.reset();
+    pausing_ = true;
+    if (!progress_) {return;}
+    retire();
+    if (queue_.arcs.empty()) {return;}
+    const double age = std::max(0., now().seconds() - stamp());
+    auto cut = queue_.cut(age, config_.width, speed());
+    if (started_ && !cut) {
+      // The queue already ends within the pause window. Let its existing
+      // stop profile finish while retaining the collision checks.
+      return;
+    }
+    if (!started_ || !queue_.feasible(*cut, speed(), config_.width, age + config_.latency)) {
+      brake("pause braking");
+      return;
+    }
+    queue_.arcs.resize(cut->count);
+    auto & last = queue_.arcs.back();
+    last.end = cut->fraction;
+    Command stop;
+    stop.after_id = last.id;
+    stop.after_completion_fraction = last.end;
+    send(stop, "pause");
+  }
+
+  Pose transform(const std::string & target, const std::string & source)
+  {
+    const auto t = map_->getTfBuffer()->lookupTransform(target, source, tf2::TimePointZero);
+    return {t.transform.translation.x, t.transform.translation.y, tf2::getYaw(t.transform.rotation)};
+  }
+
+  Pose currentPose()
+  {
+    const auto t = transform(frame_, odom_->header.frame_id);
+    const auto & p = odom_->pose.pose;
+    const double c = std::cos(t.yaw), s = std::sin(t.yaw);
+    return {t.x + c * p.position.x - s * p.position.y,
+      t.y + s * p.position.x + c * p.position.y, t.yaw + tf2::getYaw(p.orientation)};
+  }
+
+  void clearPreview()
+  {
+    if (!displayed_) {return;}
+    std_msgs::msg::Header header;
+    header.frame_id = frame_;
+    ArcPreview empty(header, {});
+    empty.trim(displayed_);
+    preview_->publish(empty.output);
+  }
+
+  void updatePreview()
+  {
+    if (!preview_->get_subscription_count()) {return;}
+    if ((!goal_ && !idle_tracker_) || !progress_ || now().seconds() - stamp() > config_.timeout ||
+      !map_->isCurrent() || (goal_ && blocked_since_))
+    {
+      clearPreview();
+      return;
+    }
+    try {
+      auto header = progress_->header;
+      header.frame_id = frame_;
+      ArcPreview picture(header, currentPose());
+      for (const auto & a : queue_.arcs) {
+        picture.append(a.velocity, a.duration(), a.id, a.id == progress_->id, false);
+      }
+
+      // Never advance the live tracker or reserve IDs for a speculative rollout.
+      // During a pause the queue is empty and the next step starts at the latest pose.
+      if (!replacing_ && !pausing_ && (!queue_.arcs.empty() || paused_ || idle_tracker_ ||
+        progress_->id < 0))
+      {
+        auto cursor = idle_tracker_ ? *idle_tracker_ :
+          (queue_.arcs.empty() ? tracker_ : queue_.arcs.back().cursor);
+        const auto local = transform(map_->getGlobalFrameID(), frame_);
+        const auto footprint = map_->getRobotFootprint();
+        auto & map = *map_->getCostmap();
+        std::vector<Velocity> predicted;
+        auto rollout = config_.rollout;
+        rollout.horizon = std::min(1.5, rollout.horizon);
+        {
+          std::lock_guard lock(*map.getMutex());
+          FootprintCheck check(map, footprint, local);
+          auto result = rollout.select(cursor, picture.pose, config_.limits,
+            std::ref(check), [&](Pose p) {return check.aboveThreshold(p, config_.close_threshold);},
+            &predicted);
+          if (!result.velocity) {predicted.clear();}
+        }
+        auto id = next_;
+        double remaining = rollout.horizon;
+        for (auto v : predicted) {
+          const double dt = std::min(arc_time, remaining);
+          remaining -= dt;
+          if (v.v == 0 && v.w == 0) {continue;}
+          picture.append(v, dt, id++, false, true);
+        }
+      }
+      picture.trim(displayed_);
+      if (!picture.output.markers.empty()) {preview_->publish(picture.output);}
+    } catch (const tf2::TransformException &) {
+      clearPreview();
+    }
+  }
+
+  void blocked(const char * reason)
+  {
+    if (!queue_.arcs.empty()) {brake(reason);}
+    if (!blocked_since_) {blocked_since_ = now().seconds();}
+    if (goal_ && now().seconds() - blocked_since_ > 3) {
+      finish(Result::PATIENCE_EXCEEDED, reason);
+    }
+  }
+
+  void cycle()
+  {
+    if (goal_ && goal_->is_canceling()) {
+      if (!paused_) {brake("cancel");}
+      finish(Result::NONE, "cancel");
+      return;
+    }
+    if ((!goal_ && !pausing_) || paused_) {return;}
+    if (!progress_ || now().seconds() - stamp() > config_.timeout) {
+      blocked("stale progress");
+      return;
+    }
+    const bool stopped = retire();
+    if (stopped && pausing_) {
+      setPaused(true);
+      return;
+    }
+    if (!goal_) {return;}
+    if (!map_->isCurrent()) {
+      blocked("stale costmap");
+      return;
+    }
+    try {
+      const auto pose = currentPose();
+      const auto local = transform(map_->getGlobalFrameID(), frame_);
+      const auto footprint = map_->getRobotFootprint();
+      auto & map = *map_->getCostmap();
+      std::unique_lock lock(*map.getMutex());
+      FootprintCheck check(map, footprint, local);
+      auto end = pose;
+      if (!queue_.sweep(end, check, queue_.arcs.size())) {
+        blocked("collision in sent queue");
+        return;
+      }
+      if (pausing_ || draining_ || (!stopped && queue_.arcs.empty())) {return;}
+      if (stopped && steps_ && !*steps_) {
+        steps_.reset();
+        setPaused(true);
+        return;
+      }
+      plan(pose, end, check);
+    } catch (const tf2::TransformException & ex) {
+      blocked(ex.what());
+    }
+  }
+
+  void plan(Pose pose, Pose end, FootprintCheck & check);
+};
+
+void Server::plan(Pose pose, Pose end, FootprintCheck & check)
+{
+  const auto distance = std::hypot(endpoint_.x - pose.x, endpoint_.y - pose.y);
+  auto feedback = std::make_shared<Action::Feedback>();
+  auto & f = feedback->tracking_feedback;
+  f.header.frame_id = frame_;
+  f.header.stamp = progress_->header.stamp;
+  f.robot_pose.header = f.header;
+  f.robot_pose.pose.position.x = pose.x;
+  f.robot_pose.pose.position.y = pose.y;
+  f.robot_pose.pose.orientation.z = std::sin(pose.yaw / 2);
+  f.robot_pose.pose.orientation.w = std::cos(pose.yaw / 2);
+  f.distance_to_goal = distance;
+  f.speed = std::abs(odom_->twist.twist.linear.x);
+  f.remaining_path_length = tracker_.remaining();
+  goal_->publish_feedback(feedback);
+
+  const double age = std::max(0., now().seconds() - stamp());
+  auto & arcs = queue_.arcs;
+  if (!arcs.empty() && (!started_ || (!replacing_ && queue_.remaining() - age >= queue_time))) {
+    return;
+  }
+  if (!arcs.empty() && queue_.remaining() - age <= config_.latency) {
+    // Even an append needs a live parent at receipt.
+    draining_ = true;
+    return;
+  }
+  std::optional<Cut> cut;
+  if (replacing_) {
+    cut = queue_.cut(age, config_.width);
+    if (!cut) {
+      draining_ = true;
+      return;
+    }
+    end = pose;
+    queue_.sweep(end, check, cut->count);
+  }
+  auto cursor = (arcs.empty() || replacing_) ? tracker_ : arcs.back().cursor;
+  auto horizon = replacing_ ? 0. : queue_.remaining() - age;
+  while (horizon < queue_time && (!steps_ || *steps_)) {
+    const auto result = config_.rollout.select(cursor, end, config_.limits,
+      std::ref(check), [&](Pose p) {return check.aboveThreshold(p, config_.close_threshold);});
+    if (!result.velocity) {
+      blocked("no collision-free rollout");
+      return;
+    }
+    const auto v = *result.velocity;
+    if (v.v == 0 && v.w == 0) {
+      if (!arcs.empty()) {
+        draining_ = true;
+        if (cut) {
+          if (!queue_.feasible(*cut, speed(), config_.width, age + config_.latency)) {
+            brake("infeasible replacement stop");
+            return;
+          }
+          arcs.resize(cut->count);
+          Command stop;
+          stop.after_id = arcs.back().id;
+          send(stop, "replacement stop");
+        }
+        return;
+      }
+      tracker_ = cursor;
+      if (cursor.done()) {
+        if (distance <= config_.limits.xy &&
+          std::abs(angle(endpoint_.yaw - pose.yaw)) <= config_.limits.yaw)
+        {
+          finish(Result::NONE, "reached goal");
+        } else {
+          tracker_ = Tracker({pose, endpoint_});
+        }
+      }
+      return;
+    }
+    Command cmd;
+    cmd.id = next_++;
+    cmd.linear = v.v;
+    cmd.rot = v.w;
+    cmd.duration.nanosec = static_cast<uint32_t>(arc_time * 1e9);
+    Arc arc{cmd.id, {cmd.linear, cmd.rot}, cursor};
+    SegmentQueue candidate{{arc}};
+    if (!candidate.sweep(end, check, 1)) {
+      blocked("collision in new arc");
+      return;
+    }
+    if (cut) {
+      if (!queue_.feasible(*cut, speed(), config_.width, age + config_.latency,
+        queue_.brakingCredit(*cut, config_.width, arc.velocity)))
+      {
+        draining_ = true;
+        return;
+      }
+      arcs.resize(cut->count);
+      for (auto & a : arcs) {a.cursor = tracker_;}
+      horizon = queue_.remaining() - age;
+      replacing_ = false;
+      cut.reset();
+    }
+    if (!arcs.empty()) {
+      cmd.after_id = arcs.back().id;
+    } else {
+      wait_until_ = now().seconds() + config_.latency + config_.timeout;
+    }
+    send(cmd, "arc");
+    arcs.push_back(arc);
+    if (steps_) {--*steps_;}
+    horizon += arc_time;
+    blocked_since_ = 0;
+  }
+}
+}  // namespace arips_controller
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  auto server = std::make_shared<arips_controller::Server>();
+  rclcpp::spin(server->get_node_base_interface());
+  rclcpp::shutdown();
+}

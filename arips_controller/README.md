@@ -1,5 +1,116 @@
 # arips_controller
 
+## GeoSegment navigation in Stage
+
+Build from the workspace root with the [local Stage and stage_ros2
+changes](../arips_stage/README.md#geosegment-motion) and the workspace's
+weighted Smac lattice planner. Use the same ROS environment in each terminal.
+
+```bash
+source /opt/ros/lyrical/setup.bash
+source install/setup.bash
+export ROS_DOMAIN_ID=42 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+colcon build --symlink-install --packages-select arips_base_msgs arips_stage arips_controller_msgs arips_controller
+source install/setup.bash
+ros2 launch arips_controller stage_segments.launch.py gui:=false rviz:=true
+```
+
+This starts Stage, its map and localization, the planner, the segment
+controller and the BT navigator. Use **Nav2 Goal** in RViz or send a
+`NavigateToPose` action. For a separately running Stage, set
+`start_stage:=false` and start RViz with the Stage configuration separately.
+Run only one navigation launch at a time. This setup targets simulation.
+
+To preview a route without driving, use **2D Goal Pose** in Stage RViz or
+publish a `geometry_msgs/msg/PoseStamped` in the `map` frame to `/plan_goal`.
+The launch starts `plan_preview` by default. Display `/planned_path` as a
+Path with Transient Local durability. Set `enable_plan_preview:=false` if
+you already run the preview node separately.
+
+### Preview the next arcs
+
+The Stage RViz configuration enables **GeoSegment arcs**. In an existing
+RViz session, add a MarkerArray display on `/arips_controller/arc_preview`
+with Reliable, Volatile QoS. Zoom in on the wheel center.
+
+- **Green** shows the remaining part of the executing arc.
+- **Blue** shows arcs already sent and waiting to execute.
+- **Orange** shows up to 1.5 seconds of the local planner's prediction
+  beyond the queue. A `~` before an ID means it is provisional.
+
+Each dot marks an arc endpoint. In-place turns trace a point 18 cm ahead
+of the wheel center. To hide labels and connecting lines, disable the
+`segment_ids` and `leaders` marker namespaces.
+
+With no active goal, send `/plan_goal` to see the first predicted arcs.
+For interactive stepping, pause and send a **Nav2 Goal**. While paused,
+the display recomputes from the current pose without issuing commands.
+Step runs the selected count and refreshes the prediction. Replanning,
+new obstacles and changed progress can alter the predicted sequence.
+
+### Controller behavior
+
+[Stage parameters](config/stage_segments.yaml) select a dedicated
+[planner](src/precise_lattice.cpp) that distributes the lattice's grid
+rounding offsets over path length, preserves pivot locations and rechecks
+the padded footprint. It passes exact endpoints to the existing Stage
+behavior tree. The [server](src/segment_controller.cpp) implements the
+standard `FollowPath` action. It shares the tracker, pursuit, rollout,
+parameters and footprint checks with the velocity plugin. The segment
+launch omits the velocity gate, docking, smoother and collision monitor.
+
+The controller pairs odometry and progress with identical timestamps.
+It checks the remaining queued footprint every 40 ms with the latest local
+costmap. Set the **scan source's** max_obstacle_height as well as the layer's.
+The source defaults to zero on Lyrical, below Stage's 1 mm laser height.
+A predicted collision sends an immediate brake request and planning resumes
+from rest when clear. Persistent blockage fails the action after 3 seconds.
+The scan, costmap and communication delays still limit stopping distance.
+
+- Refill below 250 ms of nominal travel in 100 ms arcs. Speed ramps can
+  extend execution. A replacement path can change the queue at the first
+  feasible boundary at least 100 ms ahead. If too late, finish safe queued
+  motion before restarting.
+- The **Arips Controller Debugging** panel switches to **Pause**, **Resume**
+  and **Step** when the segment server is present. Pause targets the
+  predicted position 100 ms ahead, braking immediately for infeasible cuts.
+  From pause, set a count and press Step for that many arcs of the active goal.
+  Reaching the goal or an obstacle can end motion earlier.
+- The pause service is `/arips_controller/set_paused` (SetBool). The server
+  reports `/arips_controller/paused` (Bool, transient local) and consumes
+  `/arips_controller/step` (UInt32). Any `/cmd_vel`, including zero, aborts
+  an active unpaused goal. Pause before teleoperating.
+
+### Navigation regression
+
+Launch a fresh isolated world with `gui:=false rviz:=false odom_drift:=false`.
+In the second terminal, run the following command from the workspace root.
+It moves Stage, injects a temporary laser obstacle and shuts down the Nav2
+lifecycle nodes. Repeat with a fresh launch and `odom_drift:=true`.
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_navigation.py
+```
+
+Compare integrated arcs against wheel-center ground truth at reported
+progress fractions (1 mm, 0.1° maximum). Measure lateral distance to the
+ordered path every centimetre (10 mm at the 95th percentile, 25 mm maximum)
+and final pose after settling (5 mm, 0.5°). Report aligned odometry drift
+separately. Stage's existing ground-truth localizer corrects map to odom.
+The server itself uses TF, odometry and progress.
+
+For manual runs, shut down Nav2 while Stage still publishes the clock,
+then stop the launch. Otherwise costmap deactivation can wait for simulated
+time. The controller links the costmap layers library through node destruction
+because unloading it earlier caused a Lyrical callback group cleanup crash.
+
+```bash
+ros2 service call /lifecycle_manager_navigation/manage_nodes nav2_msgs/srv/ManageLifecycleNodes '{command: 4}'
+```
+
+## Velocity controller
+
 ROS 2 Lyrical Stage prototype. The [Stage navigation launch](launch/stage_nav2.launch.py)
 overlays the shared Nav2 parameters in a temporary file. It keeps the velocity
 smoother and collision monitor. Docking normally also publishes directly to

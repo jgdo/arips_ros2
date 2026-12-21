@@ -15,7 +15,9 @@ TEST(Panel, LoadsGateAndDiagnostics)
   auto panel = loader.createSharedInstance("arips_controller/Arips Controller Debugging");
   QStringList labels;
   const auto buttons = panel->findChildren<QPushButton *>();
-  ASSERT_EQ(buttons.size(), 1);
+  ASSERT_EQ(buttons.size(), 2);
+  EXPECT_EQ(buttons.back()->text(), "Step");
+  EXPECT_TRUE(buttons.back()->isHidden());
   EXPECT_EQ(buttons.front()->text(), "Enable velocity");
   EXPECT_FALSE(buttons.front()->isEnabled());
   for (auto * field : panel->findChildren<QLabel *>()) {

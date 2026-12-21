@@ -6,6 +6,15 @@
   <maintainer email="markprediger@gmail.com">jgdo</maintainer>
   <license>GPL-3.0-only</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>arips_base_msgs</depend>
+  <depend>nav2_msgs</depend>
+  <depend>nav2_ros_common</depend>
+  <depend>rclcpp_action</depend>
+  <depend>tf2_geometry_msgs</depend>
+  <exec_depend>nav2_bt_navigator</exec_depend>
+  <exec_depend>nav2_planner</exec_depend>
+  <depend>nav2_smac_planner</depend>
+  <exec_depend>nav2_lifecycle_manager</exec_depend>
   <depend>arips_controller_msgs</depend>
   <depend>nav2_core</depend>
   <depend>nav2_costmap_2d</depend>
@@ -24,6 +33,9 @@
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <test_depend>action_msgs</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>rclpy</test_depend>
   <test_depend>ament_cmake_gtest</test_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>
