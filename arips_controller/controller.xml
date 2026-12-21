@@ -1,0 +1,5 @@
+<library path="arips_controller">
+  <class type="arips_controller::Controller" base_class_type="nav2_core::Controller">
+    <description>Segmented differential-drive pursuit</description>
+  </class>
+</library>

@@ -1,0 +1,5 @@
+<library path="arips_gate_panel">
+  <class name="arips_controller/Arips Controller Debugging" type="arips_controller::Panel" base_class_type="rviz_common::Panel">
+    <description>Inspect controller diagnostics and enable or disable velocity forwarding</description>
+  </class>
+</library>

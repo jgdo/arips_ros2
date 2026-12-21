@@ -124,6 +124,20 @@ ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
     "{pose: {header: {frame_id: map}, pose: {position: {x: -1.4, y: 3.25}, orientation: {w: 1.0}}}}"
 ```
 
+## Running the Stage navigation behavior on the robot
+
+`ros2 launch arips_stage real_nav2.launch.py` uses the same behavior tree
+with wall time and the robot's existing localization and sensor inputs. Build
+and source the current `arips_launch` overlay first. It installs both
+`plan_preview` and the controller's `arips_launch::RotationPathHandler` plugin.
+
+Run just one Nav2 instance on the robot's ROS domain. If the lifecycle manager
+reports `Failed to change state for node: controller_server` while the latest
+controller log shows successful plugin initialization, compare the process IDs
+in the launch logs. An earlier failed launch can leave Nav2 processes running
+with the same lifecycle service names. Stop the processes from the failed
+launch before retrying.
+
 ## Exporting the world bitmap
 
 After sourcing the workspace, run the same conversion separately to inspect

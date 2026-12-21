@@ -160,9 +160,15 @@
   ```sh
   git clone --branch ros2 https://github.com/SteveMacenski/spatio_temporal_voxel_layer.git src/spatio_temporal_voxel_layer
   git -C src/spatio_temporal_voxel_layer switch --detach 279f067988e803eb0eb4d8668d01ca284c6b60e0
-  colcon build --packages-select spatio_temporal_voxel_layer
+  colcon build --packages-select openvdb_vendor spatio_temporal_voxel_layer
   source install/setup.bash
   ```
+
+  Building `openvdb_vendor` from source requires
+  `ros-lyrical-ament-cmake-vendor-package` even when
+  `ros-lyrical-openvdb-vendor` and `libopenvdb-dev` are already installed.
+  If CMake cannot find `ament_cmake_vendor_package`, refresh the APT indexes
+  with `sudo apt-get update` and install the helper package before rebuilding.
 
   [Deployment](../../deploy.sh) syncs the upstream source into the robot
   workspace. Build `spatio_temporal_voxel_layer` there and source that

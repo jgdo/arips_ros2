@@ -5,11 +5,14 @@ Panels:
     Property Tree Widget:
       Expanded:
         - /Global Options1
-        - /TF1/Frames1
+        - /TF1
         - /TF1/Tree1
         - /Odom1/Shape1
         - /GroundTruth1/Shape1
-        - /Path1
+        - /Compare traj1/Namespaces1
+        - /Drive indicator1
+        - /Arips Collision1
+        - /sim lookahead1
       Splitter Ratio: 0.5
     Tree Height: 588
   - Class: rviz_common/Views
@@ -23,8 +26,11 @@ Panels:
     Expanded:
       - /Measure1
       - /2D Goal Pose1
+      - /2D Pose Estimate1
     Name: Tool Properties
     Splitter Ratio: 0.5
+  - Class: arips_controller/Arips Controller Debugging
+    Name: Arips Controller Debugging
 Visualization Manager:
   Class: ""
   Displays:
@@ -178,7 +184,7 @@ Visualization Manager:
           Value: false
         kinect_link:
           Value: false
-        laser:
+        laser_frame:
           Value: false
         left_wheel:
           Value: false
@@ -212,6 +218,8 @@ Visualization Manager:
           odom:
             arips_wheel_center:
               base_link:
+                laser_frame:
+                  {}
                 left_wheel:
                   right_wheel:
                     alu:
@@ -234,8 +242,6 @@ Visualization Manager:
                         wrist_cam_base:
                           wrist_cam_link:
                             {}
-              laser:
-                {}
       Update Interval: 0
       Value: true
     - Alpha: 0.699999988079071
@@ -276,9 +282,9 @@ Visualization Manager:
       Enabled: true
       Invert Rainbow: false
       Max Color: 255; 255; 255
-      Max Intensity: 1
+      Max Intensity: 1008
       Min Color: 0; 0; 0
-      Min Intensity: 1
+      Min Intensity: 1008
       Name: LaserScan
       Position Transformer: XYZ
       Selectable: true
@@ -375,7 +381,7 @@ Visualization Manager:
       Value: false
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Name: MarkerArray
+      Name: Compare traj
       Namespaces: true
       Topic:
         Depth: 5
@@ -446,7 +452,7 @@ Visualization Manager:
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /global_costmap/published_footprint
+        Value: /local_costmap/published_footprint
       Value: true
     - Alpha: 0.699999988079071
       Binary representation: false
@@ -471,6 +477,86 @@ Visualization Manager:
         Value: /local_costmap/costmap_updates
       Use Timestamp: false
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Drive indicator
+      Namespaces:
+        Value: true
+        wheels: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /arips_controller/wheel_markers
+      Value: true
+    - Alpha: 0
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 25; 255; 0
+      Enabled: true
+      Head Diameter: 0.029999999329447746
+      Head Length: 0.019999999552965164
+      Length: 0.30000001192092896
+      Line Style: Lines
+      Line Width: 0.029999999329447746
+      Name: Lookahead points
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Pose Color: 0; 255; 0
+      Pose Style: Arrows
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.009999999776482582
+      Shaft Length: 0.009999999776482582
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /arips_controller/lookahead_points
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Arips Collision
+      Namespaces: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /arips_controller/collision_markers
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 255; 255; 0
+      Enabled: true
+      Head Diameter: 0.30000001192092896
+      Head Length: 0.20000000298023224
+      Length: 0.30000001192092896
+      Line Style: Billboards
+      Line Width: 0.019999999552965164
+      Name: sim lookahead
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Pose Color: 255; 85; 255
+      Pose Style: None
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.10000000149011612
+      Shaft Length: 0.10000000149011612
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /arips_controller/foward_sim_path
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 100; 100; 100
@@ -493,13 +579,23 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /plan_goal
     - Class: nav2_rviz_plugins/GoalTool
+    - Class: rviz_default_plugins/SetInitialPose
+      Covariance x: 0.25
+      Covariance y: 0.25
+      Covariance yaw: 0.06853891909122467
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: initialpose
   Transformation:
     Current:
       Class: rviz_default_plugins/TF
   Value: true
   Views:
     Current:
-      Angle: 0
+      Angle: 1.5349987745285034
       Class: rviz_default_plugins/TopDownOrtho
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
@@ -509,13 +605,15 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Scale: 121.00311279296875
+      Scale: 503.1789855957031
       Target Frame: <Fixed Frame>
       Value: TopDownOrtho (rviz_default_plugins)
-      X: -0.851468026638031
-      Y: 3.154686212539673
+      X: -1.3973000049591064
+      Y: 0.004433732479810715
     Saved: ~
 Window Geometry:
+  Arips Controller Debugging:
+    collapsed: false
   Displays:
     collapsed: false
   Height: 1852
@@ -523,7 +621,7 @@ Window Geometry:
   Hide Right Dock: false
   Navigation 2:
     collapsed: false
-  QMainWindow State: 000000ff00000000fd00000003000000000000015600000416fc0200000007fb0000001200530065006c0065006300740069006f006e00000001e10000009b0000000000000000fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb00000018004e0061007600690067006100740069006f006e00200032000000003a000004160000026900ffffff000000010000010f00000416fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000003000004b0000002ccfc0100000005fb000000100044006900730070006c0061007900730100000000000001ea0000015600fffffffc000001f0000002c00000010000fffffffa000000020200000003fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000000a005600690065007700730100000456000002cc0000009e00fffffffb0000000a0056006900650077007301000002520000025e0000000000000000fb0000000800540069006d00650000000000000004b00000000000000000fb0000000800540069006d00650100000000000004500000000000000000000004b00000041600000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd00000004000000000000015600000416fc0200000007fb0000001200530065006c0065006300740069006f006e00000001e10000009b0000000000000000fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb00000018004e0061007600690067006100740069006f006e00200032000000003a000004160000025900ffffff000000010000010f00000416fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000004b0000000aefc0100000001fb000000340041007200690070007300200043006f006e00740072006f006c006c0065007200200044006500620075006700670069006e00670100000000000004b0000002b700ffffff00000003000004b0000002ccfc0100000005fb000000100044006900730070006c0061007900730100000000000001ea0000015600fffffffc000001f0000002c00000010000fffffffa000000020200000003fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000000a005600690065007700730100000456000002cc0000009e00fffffffb0000000a0056006900650077007301000002520000025e0000000000000000fb0000000800540069006d00650000000000000004b00000000000000000fb0000000800540069006d00650100000000000004500000000000000000000004b00000036200000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Tool Properties:
     collapsed: false
   Views:
