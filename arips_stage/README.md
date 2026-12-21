@@ -15,6 +15,38 @@ to Stage on `/stage/cmd_vel_raw` 50 ms after receipt. The delay uses a steady
 clock. Stage applies the command on its next simulation update. Publishing directly to
 `/stage/cmd_vel_raw` bypasses the delay.
 
+## GeoSegment motion
+
+The normal Stage launch also accepts `arips_base_msgs/msg/GeoSegment` on
+`/gseg`. The delay node forwards it to `/stage/gseg_raw` after the same
+50 ms transport delay as `/cmd_vel`. Stage needs no battery lease. A new
+velocity command, teleport or reset cancels the queued trajectory.
+
+The local `stage_ros2` wrapper runs the ARIPS wheel planner in 1 ms
+simulation ticks. Each world step uses the mean wheel velocities. The
+local Stage library integrates that velocity as an arc with
+`ModelPosition::SetArcSpeed`. Standard velocity commands still use
+`SetSpeed`. The simulator scales segment speeds to fit the world's
+linear and angular velocity bounds while preserving the requested
+distances and angles. Allow extra time for braking and speed limits.
+
+The queue holds 50 segments including the active one. Negative IDs are
+unset. Link a command with `after_id` and `after_completion_fraction` to
+replace the remainder at a wheel-distance fraction. A zero duration
+schedules a stop there, or brakes immediately without a reference.
+A missing or late reference also triggers braking.
+
+`/gseg_progress` shares timestamps with `/odom`. It uses simulated wheel
+travel, including when wheels spin against an obstacle. Check geometric
+endpoints with `/ground_truth` in free space because `/odom` intentionally
+drifts. Idle reports ID -1, progress 1 and zero remaining duration.
+
+For an integration check, source the workspace and set `ROS_DOMAIN_ID=42`
+in two shells on an isolated domain. Start a fresh world with
+`ros2 launch arips_stage stage.launch.py gui:=false map:=false` and run
+`python3 src/arips_ros2/arips_stage/scripts/check_segments.py` from the
+workspace root in the other shell. This sends motion commands.
+
 ## Simulation timing
 
 In [map_tuning.world](worlds/map_tuning.world), keep the position model's
@@ -71,11 +103,13 @@ return before drawing if `ranges.size() < sample_count`. Without this
 guard, GUI startup can segfault even when headless simulation works.
 Rebuild the `stage` package after changing the renderer.
 
-Then, from the workspace root:
+GeoSegment support requires the local Stage and stage_ros2 changes described
+above. The upstream clones alone lack the arc integrator and segment handler.
+Build the message package before the wrapper. From the workspace root, run
 
 ```sh
 source /opt/ros/lyrical/setup.bash
-colcon build --packages-select stage stage_ros2 arips_maps arips_description arips_stage
+colcon build --packages-select arips_base_msgs stage stage_ros2 arips_maps arips_description arips_stage
 source install/setup.bash
 ```
 

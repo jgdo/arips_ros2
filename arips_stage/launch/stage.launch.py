@@ -70,6 +70,7 @@ def world_file(context):
             'odom_interval_ms': 20,
             'ranger_interval_ms': 100,
             'use_stamped_velocity': True,
+            'use_geo_segments': True,
             # Publish odom -> arips_wheel_center from the drifting est_pose
             'frame_id_base_link': 'arips_wheel_center',
             'frame_id_odom': 'odom',
@@ -82,6 +83,7 @@ def world_file(context):
         remappings=[
             ('base_scan', LaunchConfiguration('scan_topic').perform(context)),
             ('cmd_vel', '/stage/cmd_vel_raw'),
+            ('gseg', '/stage/gseg_raw'),
         ],
     ))
     return actions

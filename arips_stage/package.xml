@@ -7,6 +7,7 @@
   <maintainer email="markprediger@gmail.com">jgdo</maintainer>
   <license>BSD</license>
 
+  <exec_depend>arips_base_msgs</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>nav_msgs</exec_depend>

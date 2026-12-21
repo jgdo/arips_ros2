@@ -20,6 +20,8 @@ import math
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 import serial
 from rosidl_runtime_py.set_message import set_message_fields
 from rosidl_runtime_py.convert import message_to_ordereddict
@@ -140,8 +142,10 @@ class SerialBridgeNode(Node):
                 self._send_to_serial(tn, ts, msg)
             return _cb
 
+        # Retain a complete trajectory burst while USB writes drain.
+        depth = 50 if type_str == "arips_base_msgs/msg/GeoSegment" else 10
         sub = self.create_subscription(
-            msg_class, topic_name, _make_cb(topic_name, type_str), 10
+            msg_class, topic_name, _make_cb(topic_name, type_str), depth
         )
         self._ros_subs.append(sub)
         self.get_logger().info(
@@ -233,24 +237,26 @@ class SerialBridgeNode(Node):
     # Cleanup
     # ------------------------------------------------------------------
 
-    def destroy_node(self):
+    def close_serial(self):
         self._running = False
         if self._reader_thread.is_alive():
             self._reader_thread.join(timeout=2.0)
         self.ser.close()
-        super().destroy_node()
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = SerialBridgeNode()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    with rclpy.init(args=args):
+        node = SerialBridgeNode()
+        try:
+            rclpy.spin(node)
+        except (KeyboardInterrupt, ExternalShutdownException):
+            pass
+        except _rclpy.RCLError:
+            # SIGINT can invalidate the context as spin creates a wait set.
+            if rclpy.ok():
+                raise
+        finally:
+            node.close_serial()
 
 
 if __name__ == "__main__":

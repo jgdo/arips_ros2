@@ -6,6 +6,7 @@
   <description>TODO: Package description</description>
   <maintainer email="markprediger@gmail.com">jgdo</maintainer>
   <license>GPL-3.0-only</license>
+  <exec_depend>arips_base_msgs</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
