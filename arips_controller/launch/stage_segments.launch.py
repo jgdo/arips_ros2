@@ -1,14 +1,16 @@
-"""Run Stage, localization and the GeoSegment NavigateToPose pipeline."""
+"""Run GeoSegment navigation with Stage or an existing robot stack."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import IfElseSubstitution, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterFile
+from launch_ros.parameter_descriptions import ParameterFile, ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
+    sim = LaunchConfiguration('use_sim_time')
+    feedback = IfElseSubstitution(sim, if_value='/odom', else_value='/wheel_odom')
     parameters = ParameterFile(PathJoinSubstitution([
         FindPackageShare('arips_controller'), 'config', 'stage_segments.yaml',
     ]), allow_substs=True)
@@ -18,14 +20,16 @@ def generate_launch_description():
         launch_arguments={key: LaunchConfiguration(key)
                           for key in ('gui', 'rviz', 'odom_drift')}.items(),
     )
+    fused_pose = IfElseSubstitution(sim, if_value='false', else_value='true')
     nodes = [
         ('nav2_planner', 'planner_server', 'planner_server'),
-        ('arips_controller', 'segment_controller', 'segment_controller'),
         ('nav2_bt_navigator', 'bt_navigator', 'bt_navigator'),
         ('nav2_lifecycle_manager', 'lifecycle_manager', 'lifecycle_manager_navigation'),
     ]
     return LaunchDescription([
-        DeclareLaunchArgument('start_stage', default_value='true'),
+        DeclareLaunchArgument('use_sim_time', default_value='true', choices=['true', 'false'],
+                              description='Set false for navigation on the robot'),
+        DeclareLaunchArgument('start_stage', default_value=sim),
         DeclareLaunchArgument('gui', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='false'),
         DeclareLaunchArgument('odom_drift', default_value='true'),
@@ -34,7 +38,12 @@ def generate_launch_description():
         Node(
             package='arips_launch', executable='plan_preview',
             condition=IfCondition(LaunchConfiguration('enable_plan_preview')),
-            parameters=[{'use_sim_time': True}], output='screen',
+            parameters=[{'use_sim_time': ParameterValue(sim, value_type=bool)}], output='screen',
+        ),
+        Node(
+            package='arips_controller', executable='segment_controller', name='segment_controller',
+            parameters=[parameters, {'use_fused_pose': ParameterValue(fused_pose, value_type=bool)}],
+            remappings=[('odom', feedback)], output='screen',
         ),
         *[Node(package=pkg, executable=exe, name=name, parameters=[parameters],
                output='screen') for pkg, exe, name in nodes],

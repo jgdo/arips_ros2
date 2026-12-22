@@ -37,9 +37,10 @@ class Server : public nav2::LifecycleNode
   using Path = nav_msgs::msg::Path;
   nav2::Publisher<Preview>::SharedPtr preview_;
   nav2::Subscription<Path>::SharedPtr path_sub_;
-  std::optional<Tracker> idle_tracker_;
+  std::optional<FittedTracker> idle_tracker_;
   size_t displayed_ = 0;
   Settings config_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr timing_callback_;
   std::shared_ptr<Map> map_;
   std::unique_ptr<nav2::NodeThread> thread_;
   nav2::Publisher<Command>::SharedPtr commands_;
@@ -55,9 +56,10 @@ class Server : public nav2::LifecycleNode
   Odom::ConstSharedPtr odom_, latest_;
   Progress::ConstSharedPtr progress_, report_;
   SegmentQueue queue_;
-  Tracker tracker_;
+  FittedTracker tracker_;
   std::string frame_;
   Pose endpoint_{};
+  bool use_fused_pose_ = false;
   bool active_ = false, paused_ = false, pausing_ = false, replacing_ = false;
   bool started_ = false, draining_ = false;
   std::optional<uint32_t> steps_;
@@ -65,7 +67,33 @@ class Server : public nav2::LifecycleNode
   double wait_until_ = 0, blocked_since_ = 0;
 
 public:
-  Server() : LifecycleNode("segment_controller") {}
+  Server() : LifecycleNode("segment_controller")
+  {
+    timing_callback_ = add_on_set_parameters_callback(
+      [](const std::vector<rclcpp::Parameter> & changes) {
+        rcl_interfaces::msg::SetParametersResult result;
+        for (const auto & param : changes) {
+          if (param.get_name() == "FollowPath.queue_time") {
+            constexpr double max_queue_time = SegmentQueue::capacity * arc_time;
+            const double value = param.as_double();
+            if (!(value > 0 && value <= max_queue_time)) {
+              result.reason = "FollowPath.queue_time must be in (0, 5] seconds";
+              return result;
+            }
+          } else if (param.get_name() == "FollowPath.lead_time") {
+            const double value = param.as_double();
+            if (!std::isfinite(value) || value < 0) {
+              result.reason = "FollowPath.lead_time must be finite and >= 0 seconds";
+              return result;
+            }
+          }
+        }
+        result.successful = true;
+        return result;
+      });
+    declare_or_get_parameter("FollowPath.queue_time", 1.0);
+    declare_or_get_parameter("FollowPath.lead_time", 0.1);
+  }
 
   Return on_configure(const rclcpp_lifecycle::State &) override
   {
@@ -79,8 +107,8 @@ public:
       RCLCPP_ERROR(get_logger(), "%s", error.c_str());
       return Return::FAILURE;
     }
+    use_fused_pose_ = declare_or_get_parameter("use_fused_pose", false);
     config_ = params.snapshot();
-    config_.rollout.period = arc_time;
     // Keep the child lifecycle node alive across cleanup/reconfigure, like
     // Nav2's planner server. Cleanup releases the layers, not the node.
     if (!map_) {
@@ -98,7 +126,7 @@ public:
       frame_ = path->header.frame_id;
       idle_tracker_.emplace(points);
     }, rclcpp::QoS(1).transient_local());
-    commands_ = create_publisher<Command>("gseg");
+    commands_ = create_publisher<Command>("gseg", rclcpp::QoS(SegmentQueue::capacity));
     state_ = create_publisher<State>("arips_controller/paused", rclcpp::QoS(1).transient_local());
     odom_sub_ = create_subscription<Odom>("odom", [this](Odom::ConstSharedPtr msg) {
       latest_ = msg;
@@ -271,7 +299,7 @@ private:
       return;
     }
     endpoint_ = points.back();
-    tracker_ = Tracker(points);
+    tracker_ = FittedTracker(points);
     steps_.reset();
     draining_ = false;
     replacing_ = !queue_.arcs.empty();
@@ -289,6 +317,7 @@ private:
   {
     send(Command{}, reason);
     queue_.arcs.clear();
+    tracker_.invalidate();
     wait_until_ = now().seconds() + config_.latency + 0.02;
     replacing_ = started_ = draining_ = false;
   }
@@ -345,7 +374,8 @@ private:
     retire();
     if (queue_.arcs.empty()) {return;}
     const double age = std::max(0., now().seconds() - stamp());
-    auto cut = queue_.cut(age, config_.width, speed());
+    const double lead_time = get_parameter("FollowPath.lead_time").as_double();
+    auto cut = queue_.cut(age, config_.width, lead_time, speed());
     if (started_ && !cut) {
       // The queue already ends within the pause window. Let its existing
       // stop profile finish while retaining the collision checks.
@@ -358,6 +388,7 @@ private:
     queue_.arcs.resize(cut->count);
     auto & last = queue_.arcs.back();
     last.end = cut->fraction;
+    last.cursor.invalidate();
     Command stop;
     stop.after_id = last.id;
     stop.after_completion_fraction = last.end;
@@ -373,7 +404,17 @@ private:
   Pose currentPose()
   {
     const auto t = transform(frame_, odom_->header.frame_id);
-    const auto & p = odom_->pose.pose;
+    auto p = odom_->pose.pose;
+    if (use_fused_pose_) {
+      // The Due's wheel pose and the EKF have independent origins. Pair
+      // progress with wheel feedback, but locate the base in the EKF frame.
+      const auto base = map_->getTfBuffer()->lookupTransform(
+        odom_->header.frame_id, odom_->child_frame_id, rclcpp::Time(odom_->header.stamp),
+        rclcpp::Duration::from_seconds(0.04));
+      p.position.x = base.transform.translation.x;
+      p.position.y = base.transform.translation.y;
+      p.orientation = base.transform.rotation;
+    }
     const double c = std::cos(t.yaw), s = std::sin(t.yaw);
     return {t.x + c * p.position.x - s * p.position.y,
       t.y + s * p.position.x + c * p.position.y, t.yaw + tf2::getYaw(p.orientation)};
@@ -416,24 +457,22 @@ private:
         const auto local = transform(map_->getGlobalFrameID(), frame_);
         const auto footprint = map_->getRobotFootprint();
         auto & map = *map_->getCostmap();
-        std::vector<Velocity> predicted;
-        auto rollout = config_.rollout;
-        rollout.horizon = std::min(1.5, rollout.horizon);
+        const double horizon = std::min(1.5, config_.rollout.horizon);
+        bool valid;
         {
           std::lock_guard lock(*map.getMutex());
           FootprintCheck check(map, footprint, local);
-          auto result = rollout.select(cursor, picture.pose, config_.limits,
-            std::ref(check), [&](Pose p) {return check.aboveThreshold(p, config_.close_threshold);},
-            &predicted);
-          if (!result.velocity) {predicted.clear();}
+          valid = cursor.prepare(picture.pose, config_.limits, config_.width, std::ref(check)) &&
+            cursor.safe(picture.pose, horizon, std::ref(check));
         }
-        auto id = next_;
-        double remaining = rollout.horizon;
-        for (auto v : predicted) {
-          const double dt = std::min(arc_time, remaining);
-          remaining -= dt;
-          if (v.v == 0 && v.w == 0) {continue;}
-          picture.append(v, dt, id++, false, true);
+        if (valid) {
+          if (idle_tracker_) {*idle_tracker_ = cursor;}
+          if (paused_ && goal_) {tracker_ = cursor;}
+          picture.trace(cursor);
+          auto id = next_;
+          for (double t = 0; t < horizon - 1e-8 && !cursor.done(); t += arc_time) {
+            picture.append(cursor.take(), std::min(arc_time, horizon - t), id++, false, true);
+          }
         }
       }
       picture.trim(displayed_);
@@ -518,9 +557,13 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
   f.remaining_path_length = tracker_.remaining();
   goal_->publish_feedback(feedback);
 
-  const double age = std::max(0., now().seconds() - stamp());
+  double age = std::max(0., now().seconds() - stamp());
   auto & arcs = queue_.arcs;
-  if (!arcs.empty() && (!started_ || (!replacing_ && queue_.remaining() - age >= queue_time))) {
+  const double queue_time = get_parameter("FollowPath.queue_time").as_double();
+  const double lead_time = get_parameter("FollowPath.lead_time").as_double();
+  if (!arcs.empty() && (!started_ || (!replacing_ &&
+    (arcs.size() >= SegmentQueue::capacity || queue_.remaining() - age >= queue_time))))
+  {
     return;
   }
   if (!arcs.empty() && queue_.remaining() - age <= config_.latency) {
@@ -530,8 +573,8 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
   }
   std::optional<Cut> cut;
   if (replacing_) {
-    cut = queue_.cut(age, config_.width);
-    if (!cut) {
+    cut = queue_.cut(age, config_.width, lead_time);
+    if (!cut || cut->count >= SegmentQueue::capacity) {
       draining_ = true;
       return;
     }
@@ -539,15 +582,32 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
     queue_.sweep(end, check, cut->count);
   }
   auto cursor = (arcs.empty() || replacing_) ? tracker_ : arcs.back().cursor;
-  auto horizon = replacing_ ? 0. : queue_.remaining() - age;
-  while (horizon < queue_time && (!steps_ || *steps_)) {
-    const auto result = config_.rollout.select(cursor, end, config_.limits,
-      std::ref(check), [&](Pose p) {return check.aboveThreshold(p, config_.close_threshold);});
-    if (!result.velocity) {
-      blocked("no collision-free rollout");
-      return;
+  if (!cursor.prepare(end, config_.limits, config_.width, std::ref(check)) ||
+    !cursor.safe(end, config_.rollout.horizon, std::ref(check)))
+  {
+    tracker_.invalidate();
+    if (!blocked_since_ || now().seconds() - blocked_since_ > 2.95) {
+      RCLCPP_WARN(get_logger(), "Fit blocked at %.4f %.4f, %zu footprint contacts",
+        end.x, end.y, check.contacts.size());
     }
-    const auto v = *result.velocity;
+    blocked("no collision-free fit in path corridor");
+    return;
+  }
+  // Fitting can consume part of the lead time for a live parent.
+  age = std::max(0., now().seconds() - stamp());
+  if (!arcs.empty() && queue_.remaining() - age <= config_.latency) {
+    draining_ = true;
+    return;
+  }
+  if (cut) {
+    const auto current = queue_.cut(age, config_.width, lead_time);
+    if (!current || current->count != cut->count) {return;}
+  }
+  auto horizon = replacing_ ? 0. : queue_.remaining() - age;
+  while (horizon < queue_time && (!steps_ || *steps_) &&
+    (cut || arcs.size() < SegmentQueue::capacity))
+  {
+    const auto v = cursor.take();
     if (v.v == 0 && v.w == 0) {
       if (!arcs.empty()) {
         draining_ = true;
@@ -564,14 +624,13 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
         return;
       }
       tracker_ = cursor;
-      if (cursor.done()) {
-        if (distance <= config_.limits.xy &&
-          std::abs(angle(endpoint_.yaw - pose.yaw)) <= config_.limits.yaw)
-        {
-          finish(Result::NONE, "reached goal");
-        } else {
-          tracker_ = Tracker({pose, endpoint_});
-        }
+      if (distance <= config_.limits.xy &&
+        std::abs(angle(endpoint_.yaw - pose.yaw)) <= config_.limits.yaw)
+      {
+        finish(Result::NONE, "reached goal");
+      } else {
+        tracker_.invalidate();
+        blocked("fit exhausted outside goal tolerance");
       }
       return;
     }

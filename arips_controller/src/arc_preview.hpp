@@ -58,6 +58,24 @@ public:
 
   ArcPreview(std_msgs::msg::Header header, Pose start) : header_(std::move(header)), pose(start) {}
 
+  void trace(const FittedTracker & cursor)
+  {
+    auto line = [&](const char * name, float r, float g, float b, double width) {
+        auto & m = add(name, Marker::LINE_STRIP, 0);
+        m.color.r = r;
+        m.color.g = g;
+        m.color.b = b;
+        m.color.a = .75f;
+        m.scale.x = width;
+      };
+    const auto i = output.markers.size();
+    line("reference", 1, .2f, .8f, .006);
+    line("fitted", .1f, .9f, .9f, .003);
+    cursor.trace([&](Pose p, bool reference) {
+        output.markers[i + (reference ? 0 : 1)].points.push_back(point(p, 0));
+      });
+  }
+
   void append(Velocity v, double duration, int32_t id, bool active, bool predicted)
   {
     if (duration <= 0 || (v.v == 0 && v.w == 0)) {return;}

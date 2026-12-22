@@ -8,7 +8,7 @@ TEST(ArcPreview, RemainingArcAndTurn)
   std_msgs::msg::Header header;
   header.frame_id = "map";
   ArcPreview view(header, {0, 0, 0});
-  Arc arc{42, {.2, .4}, Tracker(), .4, .9};
+  Arc arc{42, {.2, .4}, FittedTracker(), .4, .9};
   view.append(arc.velocity, arc.duration(), arc.id, true, false);
   const auto endpoint = predict({}, arc.velocity, .05);
   EXPECT_NEAR(view.pose.x, endpoint.x, 1e-8);

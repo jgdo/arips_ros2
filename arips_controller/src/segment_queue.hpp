@@ -1,23 +1,15 @@
 #pragma once
 
-#include "motion.hpp"
+#include "fitted_tracker.hpp"
 #include <deque>
 
 namespace arips_controller
 {
-constexpr double arc_time = 0.1, queue_time = 0.25, lead_time = 0.1;
-constexpr double wheel_acceleration = 2.0;
-
-inline double peak(Velocity v, double width)
-{
-  return std::abs(v.v) + std::abs(v.w) * width / 2;
-}
-
 struct Arc
 {
   int32_t id;
   Velocity velocity;
-  Tracker cursor;
+  FittedTracker cursor;
   double start = 0, end = 1;
 
   double duration() const {return (end - start) * arc_time;}
@@ -34,6 +26,8 @@ struct Cut
 // duration encodes wheel travel, not time spent accelerating or braking.
 struct SegmentQueue
 {
+  // Both the firmware and Stage count the executing arc in this limit.
+  static constexpr size_t capacity = 50;
   std::deque<Arc> arcs;
 
   double remaining() const
@@ -49,7 +43,7 @@ struct SegmentQueue
   // wheel-distance fraction. At replans use nominal times conservatively:
   // acceleration can only move the chosen boundary farther into the future.
   std::optional<Cut> cut(
-    double age, double width, std::optional<double> pause_speed = {}) const
+    double age, double width, double lead_time, std::optional<double> pause_speed = {}) const
   {
     double time = age + lead_time, distance = 0;
     size_t count = 0;

@@ -1,5 +1,32 @@
 # arips_controller
 
+## GeoSegment navigation on the robot
+
+With the robot's map, localization, odometry fusion, lidar and GeoSegment
+serial bridge already running, use the robot's ROS environment and domain.
+Build and source the updated `arips_controller` first. Stop any other Nav2
+navigation stack and competing velocity publishers.
+
+```bash
+ros2 launch arips_controller stage_segments.launch.py use_sim_time:=false
+```
+
+This starts only the segment controller, planner, BT navigator and navigation
+lifecycle manager. It uses system time for both costmaps and all four nodes.
+Stage, RViz, localization and plan preview stay off. The Stage package still
+supplies the behavior tree XML. To add plan preview, pass
+`enable_plan_preview:=true`.
+
+The robot must supply `/map`, `/dscan`, `/odom` and the TF chain from
+`map` through `odom` to `arips_wheel_center`. The segment controller pairs
+`/wheel_odom` and `/gseg_progress` by exact stamp and uses the fused
+odom-to-base TF at that stamp for position. The EKF and wheel encoders can
+have different origins. The BT navigator keeps using `/odom`.
+
+This pipeline sends `/gseg` directly and omits the velocity gate and
+collision monitor. Base power management remains external. Hardware motion
+has not been verified.
+
 ## GeoSegment navigation in Stage
 
 Build from the workspace root with the [local Stage and stage_ros2
@@ -20,7 +47,7 @@ This starts Stage, its map and localization, the planner, the segment
 controller and the BT navigator. Use **Nav2 Goal** in RViz or send a
 `NavigateToPose` action. For a separately running Stage, set
 `start_stage:=false` and start RViz with the Stage configuration separately.
-Run only one navigation launch at a time. This setup targets simulation.
+Run only one navigation launch at a time. For external Stage, leave `use_sim_time` at its default of true.
 
 To preview a route without driving, use **2D Goal Pose** in Stage RViz or
 publish a `geometry_msgs/msg/PoseStamped` in the `map` frame to `/plan_goal`.
@@ -34,6 +61,9 @@ The Stage RViz configuration enables **GeoSegment arcs**. In an existing
 RViz session, add a MarkerArray display on `/arips_controller/arc_preview`
 with Reliable, Volatile QoS. Zoom in on the wheel center.
 
+- **Pink** (`reference`) follows the adjusted path supplied to the controller.
+- **Cyan** (`fitted`) shows the full current fit sampled at command boundaries.
+  Distant parts are provisional until checked against the rolling costmap.
 - **Green** shows the remaining part of the executing arc.
 - **Blue** shows arcs already sent and waiting to execute.
 - **Orange** shows up to 1.5 seconds of the local planner's prediction
@@ -56,9 +86,30 @@ new obstacles and changed progress can alter the predicted sequence.
 rounding offsets over path length, preserves pivot locations and rechecks
 the padded footprint. It passes exact endpoints to the existing Stage
 behavior tree. The [server](src/segment_controller.cpp) implements the
-standard `FollowPath` action. It shares the tracker, pursuit, rollout,
-parameters and footprint checks with the velocity plugin. The segment
-launch omits the velocity gate, docking, smoother and collision monitor.
+standard `FollowPath` action. The segment launch omits the velocity gate,
+docking, smoother and collision monitor.
+
+The [fitter](src/biarc.hpp) splits at direction changes, tries straight
+lines and circles, then searches asymmetric tangent-connected biarcs
+and short Dubins circle-line-circle alternatives. It scores wheel reversals,
+changes in normalized wheel rates, curvature and deviation. Each candidate
+is checked against the ordered polyline at equal fractions of travel.
+An interpolation error bound covers the intervals between samples. If a
+span cannot fit within 10 mm, the fitter subdivides. A checked turn in
+place remains available when a moving approach fails. A continuous path
+can still require a stop for an inner wheel to change direction.
+
+The [timing pass](src/fitted_tracker.hpp) limits linear, angular, centrifugal
+and wheel speeds, then propagates acceleration and braking limits in both
+directions. The ramp uses the smaller of `lin_decelleration` and 2 m/s².
+Each 100 ms command carries its share of signed distance and yaw. The
+drive enforces actual wheel ramps. The velocity plugin retains pure pursuit.
+
+Preview and execution use independent cursors over the same fitted commands.
+A partial pause, braking or a pose discrepancy triggers a new fit from the
+projected queue endpoint. A starting pose outside the corridor blocks the
+fit. Candidate footprint checks cover the first metre around the predicted
+start. The controller checks the upcoming collision horizon on refill.
 
 The controller pairs odometry and progress with identical timestamps.
 It checks the remaining queued footprint every 40 ms with the latest local
@@ -68,13 +119,18 @@ A predicted collision sends an immediate brake request and planning resumes
 from rest when clear. Persistent blockage fails the action after 3 seconds.
 The scan, costmap and communication delays still limit stopping distance.
 
-- Refill below 250 ms of nominal travel in 100 ms arcs. Speed ramps can
-  extend execution. A replacement path can change the queue at the first
-  feasible boundary at least 100 ms ahead. If too late, finish safe queued
-  motion before restarting.
+- On `/segment_controller`, `FollowPath.queue_time` sets the nominal refill
+  target in seconds (default 1.0, greater than zero and at most 5.0). The
+  controller refills in 100 ms arcs and queues at most 50, including the
+  executing arc. Speed ramps can extend execution.
+- `FollowPath.lead_time` sets the minimum time ahead for a replan cut and
+  the predicted lookahead for a pause cut (default 0.1 s, finite and
+  nonnegative). If no replan cut is available, finish safe queued motion
+  before restarting. Both settings support live `ros2 param set` and can be
+  set at startup under `FollowPath` in [stage_segments.yaml](config/stage_segments.yaml).
 - The **Arips Controller Debugging** panel switches to **Pause**, **Resume**
-  and **Step** when the segment server is present. Pause targets the
-  predicted position 100 ms ahead, braking immediately for infeasible cuts.
+  and **Step** when the segment server is present. Pause brakes immediately
+  for infeasible cuts.
   From pause, set a count and press Step for that many arcs of the active goal.
   Reaching the goal or an obstacle can end motion earlier.
 - The pause service is `/arips_controller/set_paused` (SetBool). The server
@@ -97,7 +153,11 @@ Compare integrated arcs against wheel-center ground truth at reported
 progress fractions (1 mm, 0.1° maximum). Measure lateral distance to the
 ordered path every centimetre (10 mm at the 95th percentile, 25 mm maximum)
 and final pose after settling (5 mm, 0.5°). Report aligned odometry drift
-separately. Stage's existing ground-truth localizer corrects map to odom.
+separately. The Stage localizer pairs truth and odometry at the same
+simulation stamp before correcting map to odom. Mixing ticks during a
+tight turn can trigger unnecessary replans. The regression integrates the
+sent commands separately, checks a 90° arrival and drives 100 mm radius
+S-bends forward and backward without pivot commands.
 The server itself uses TF, odometry and progress.
 
 For manual runs, shut down Nav2 while Stage still publishes the clock,

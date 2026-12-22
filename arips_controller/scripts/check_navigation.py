@@ -45,7 +45,7 @@ def stamp(msg):
     return msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
 
 
-def path_errors(path, trace):
+def path_errors(path, trace, spacing=.01):
     # Project in path order. Only advance to the next edge when it is closer.
     edges = [(a, b) for a, b in zip(path, path[1:]) if dist(a[:2], b[:2]) > 1e-5]
     if not edges:
@@ -56,8 +56,8 @@ def path_errors(path, trace):
     for a, b in zip(trace, trace[1:]):
         length = dist(a[:2], b[:2])
         carry += length
-        while carry >= .01:
-            carry -= .01
+        while carry >= spacing:
+            carry -= spacing
             x, y = [end + (start - end) * carry / length for start, end in zip(a[:2], b[:2])]
 
             def lateral(i):
@@ -114,6 +114,10 @@ class Check:
         self.plan_goal.publish(stamped(-1.5, 3.4, 0.))
         self.wait(lambda: len(self.preview_labels()) == 15)
         assert not self.sent
+        traces = {m.ns: m.points for m in self.preview if m.ns in ('reference', 'fitted')}
+        for name in ('reference', 'fitted'):
+            end = traces[name][-1]
+            assert hypot(end.x + 1.5, end.y - 3.4) < 1e-5
         assert self.preview_labels() == [f'~{i}' for i in range(1, 16)]
         dots = [m for m in self.preview if m.ns == 'boundaries']
         lines = [m for m in self.preview if m.ns == 'arcs']
@@ -161,9 +165,10 @@ class Check:
                 path=self.path, controller_id='FollowPath', goal_checker_id='general_goal_checker'))
         handle = self.result(request)
         assert handle.accepted
+        self.handle = handle
         return handle.get_result_async()
 
-    def drive(self, label, path):
+    def drive(self, label, path, continuous=False):
         start = self.current()
         t0 = max(self.truth)
         offset = len(self.sent)
@@ -175,6 +180,20 @@ class Check:
         assert dist(reached[:2], self.current()[:2]) < .0001
         assert self.path
         commands = self.sent[offset:]
+        reference = [pose(p.pose) for p in self.path.poses]
+        planned = [start]
+        for cmd in commands:
+            base = planned[-1]
+            planned.extend(advance(base, cmd, i/10) for i in range(1, 11))
+        plan_mm, plan_deg = error(planned[-1], path[-1])
+        deviation = max(path_errors(reference, planned, .001))
+        pivots = sum(m.linear == 0 and m.rot != 0 for m in commands)
+        print(f'  serialized path max {deviation:.3f} mm, endpoint {plan_mm:.3f} mm '
+              f'{plan_deg:.4f} deg, {pivots} pivot commands')
+        assert deviation <= 10
+        if continuous:
+            assert not pivots
+            assert plan_mm <= .1 and plan_deg <= .01
         expected, last = start, None
         trace, errors = [], []
         ids = set()
@@ -212,6 +231,18 @@ class Check:
         assert reply.success
         self.wait(lambda: self.paused == value)
 
+    def cancel(self):
+        x, y, yaw = self.current()
+        future = self.send([(x, y, yaw), (x-.2*cos(yaw), y-.2*sin(yaw), yaw)])
+        self.wait(lambda: self.progress[max(self.progress)].id >= 0)
+        self.settle(.2)
+        assert self.result(self.handle.cancel_goal_async()).goals_canceling
+        assert self.result(future).status == GoalStatus.STATUS_CANCELED
+        self.settle(.4)
+        assert self.progress[max(self.progress)].id < 0
+        assert self.sent[-1].id < 0 and self.sent[-1].after_id < 0
+        print('cancel and brake passed')
+
     def obstacle(self):
         # A short burst on the simulated lidar topic adds a virtual return
         # inside the queued sweep just beyond the current footprint.
@@ -237,7 +268,7 @@ class Check:
         print('queued obstacle stop and automatic restart passed')
 
     def scheduled_pause(self):
-        # The low crawl speed leaves room for a scheduled cut after transit.
+        # The short triangular profile leaves room for a cut after transit.
         x, y, yaw = self.current()
         goal = (x+.055*cos(yaw), y+.055*sin(yaw), yaw)
         future = self.send([(x, y, yaw), goal])
@@ -322,6 +353,21 @@ class Check:
         x, y, yaw = self.current()
         self.drive('reverse', [(x, y, yaw), (x-.32, y, 0.)])
         x, y, yaw = self.current()
+        # Straight reference with a co-located 90 degree end rotation.
+        corner = (x+.18, y, pi/2)
+        self.drive('perpendicular arrival', [(x, y, yaw), (x+.18, y, 0.), corner], True)
+        self.drive('reverse departure', [self.current(), (*self.current()[:2], 0.), (x, y, 0.)], True)
+        x, y, yaw = self.current()
+        # Two opposite arcs of radius 100 mm reverse the inner wheel.
+        bend = [(x, y, yaw)]
+        for sign in (1, -1):
+            a, b, h = bend[-1]
+            for i in range(1, 13):
+                t = h + sign*i*.05
+                bend.append((a+sign*.1*(sin(t)-sin(h)), b+sign*.1*(cos(h)-cos(t)), t))
+        self.drive('tight S', bend, True)
+        self.drive('reverse tight S', list(reversed(bend)), True)
+        x, y, yaw = self.current()
         self.drive('pivot', [(x, y, yaw), (x, y, .45)])
         self.drive('turn back', [(*self.current()[:2], .45), (x, y, 0.)])
         # Crossing the final pose on the outbound leg must not finish the goal.
@@ -340,6 +386,7 @@ class Check:
         self.scheduled_pause()
         self.controls()
         self.obstacle()
+        self.cancel()
 
 
 if __name__ == '__main__':

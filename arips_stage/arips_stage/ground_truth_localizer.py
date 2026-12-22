@@ -87,6 +87,7 @@ class GroundTruthLocalizer(Node):
         self._map_from_base = None  # latest map -> arips_wheel_center
         self._odom_from_base = None  # latest odom -> arips_wheel_center
         self._stamp = None
+        self._odom_stamp = None
 
         self.create_subscription(
             Odometry, self.get_parameter('ground_truth_topic').value,
@@ -102,10 +103,12 @@ class GroundTruthLocalizer(Node):
 
     def _on_odom(self, msg: Odometry) -> None:
         self._odom_from_base = pose_to_transform(msg.pose.pose)
+        self._odom_stamp = msg.header.stamp
         self._publish_map_from_odom()
 
     def _publish_map_from_odom(self) -> None:
-        if self._map_from_base is None or self._odom_from_base is None:
+        # Both samples must describe the same simulation tick.
+        if self._stamp is None or self._stamp != self._odom_stamp:
             return
         translation, rotation = transform_compose(
             self._map_from_base, transform_inverse(self._odom_from_base))
