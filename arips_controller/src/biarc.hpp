@@ -72,24 +72,24 @@ inline Curve dubins(Pose a, Pose b, int direction, double r, double s)
 // arc is bounded by max |p''| / 8 on a unit interval.
 inline bool certify(
   Primitive p, Pose start, double lo, double hi, Pose a, Pose b,
-  double & worst, int depth = 0)
+  double & worst, int depth = 0, double tolerance = corridor)
 {
   const double error = std::max(distance(p.at(start, lo), a), distance(p.at(start, hi), b));
-  if (error > corridor - 1e-6) {return false;}
+  if (error > tolerance - 1e-6) {return false;}
   const double bound = error + std::abs(p.travel * p.turn) * (hi - lo) * (hi - lo) / 8;
-  if (bound <= corridor - 1e-6 && (bound - error < .0001 || depth == 12)) {
+  if (bound <= tolerance - 1e-6 && (bound - error < .0001 || depth == 12)) {
     worst = std::max(worst, bound);
     return true;
   }
   if (depth == 12) {return false;}
   const auto mid = interpolate(a, b, .5);
-  return certify(p, start, lo, (lo + hi) / 2, a, mid, worst, depth + 1) &&
-         certify(p, start, (lo + hi) / 2, hi, mid, b, worst, depth + 1);
+  return certify(p, start, lo, (lo + hi) / 2, a, mid, worst, depth + 1, tolerance) &&
+         certify(p, start, (lo + hi) / 2, hi, mid, b, worst, depth + 1, tolerance);
 }
 
 inline bool follows(
   const Curve & curve, Pose start, const std::vector<Pose> & path,
-  size_t first, size_t last, double & worst)
+  size_t first, size_t last, double & worst, double tolerance = corridor)
 {
   double length = 0, reference = 0;
   for (auto p : curve) {
@@ -110,7 +110,7 @@ inline bool follows(
         const double l = std::max(edge, base), h = std::min(next, end);
         if (!certify(p, start, (l - base) / span, (h - base) / span,
           interpolate(path[i], path[i + 1], (l - edge) / (next - edge)),
-          interpolate(path[i], path[i + 1], (h - edge) / (next - edge)), worst)) {return false;}
+          interpolate(path[i], path[i + 1], (h - edge) / (next - edge)), worst, 0, tolerance)) {return false;}
       }
       if (next > end) {break;}
       edge = next;

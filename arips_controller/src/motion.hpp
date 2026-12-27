@@ -22,6 +22,7 @@ struct Limits
   double lookahead = 0.3, xy = 0.015, yaw = 0.05;
   double deceleration = 0.5, min_speed = 0.05;
   double goal_crawl_distance = 0.03, segment_end_crawl_distance = 0.03;
+  double max_deviation = .15, goal_xy = .065;
   const char * speed_source = "max_vel";
 };
 

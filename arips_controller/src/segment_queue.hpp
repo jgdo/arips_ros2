@@ -79,6 +79,40 @@ struct SegmentQueue
     return {};
   }
 
+  // Reserve enough distance to stop before the new profile. Its first
+  // command may reverse a wheel, so do not depend on braking credit.
+  std::optional<Cut> recoveryCut(double age, double width, double lead_time,
+    double speed, double latency) const
+  {
+    auto candidate = cut(age, width, lead_time);
+    while (candidate && candidate->count < arcs.size()) {
+      if (feasible(*candidate, speed, width, age + latency)) {return candidate;}
+      const auto & next = arcs[candidate->count++];
+      candidate->distance += peak(next.velocity, width) * next.duration();
+      candidate->fraction = next.end;
+    }
+    return {};
+  }
+
+  // Keep the planned final approach (including any heading correction)
+  // when a late shift leaves too little travel for a smooth return. This
+  // never completes the goal. The measured pose is checked after retirement.
+  bool finishApproach(Pose projected, Pose goal, const Limits & limits) const
+  {
+    if (arcs.empty() || !arcs.back().cursor.done() ||
+      fit::distance(projected, goal) > limits.goal_xy ||
+      std::abs(angle(projected.yaw - goal.yaw)) > limits.yaw) {return false;}
+    double travel = 0;
+    for (const auto & a : arcs) {travel += std::abs(a.velocity.v) * a.duration();}
+    return travel <= limits.goal_xy;
+  }
+
+  bool arrived(const FittedTracker & tracker, Pose pose, Pose goal, const Limits & limits) const
+  {
+    return arcs.empty() && tracker.done() && fit::distance(pose, goal) <= limits.goal_xy + 1e-9 &&
+           std::abs(angle(goal.yaw - pose.yaw)) <= limits.yaw;
+  }
+
   // Mirror the Stage drive junction constraint for the first new arc.
   // A wheel reversal forces a stop at the boundary. Otherwise the change
   // in normalized wheel rates may limit entry speed even on long arcs.

@@ -17,7 +17,8 @@ target_link_libraries(segment_controller PRIVATE nav2_costmap_2d::nav2_costmap_2
   # their deleters loaded through the costmap node destructor.
   "-Wl,--push-state,--no-as-needed" nav2_costmap_2d::layers "-Wl,--pop-state"
   nav2_ros_common::nav2_ros_common rclcpp_action::rclcpp_action tf2_geometry_msgs::tf2_geometry_msgs
-  ${visualization_msgs_TARGETS} ${arips_base_msgs_TARGETS} ${nav2_msgs_TARGETS} ${std_msgs_TARGETS} ${std_srvs_TARGETS})
+  ${visualization_msgs_TARGETS} ${arips_base_msgs_TARGETS} ${arips_controller_msgs_TARGETS}
+  ${nav2_msgs_TARGETS} ${std_msgs_TARGETS} ${std_srvs_TARGETS})
 
 add_executable(velocity_gate src/gate.cpp)
 target_link_libraries(velocity_gate PRIVATE rclcpp::rclcpp ${geometry_msgs_TARGETS} ${std_srvs_TARGETS} ${std_msgs_TARGETS})

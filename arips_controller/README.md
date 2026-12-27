@@ -79,6 +79,26 @@ the display recomputes from the current pose without issuing commands.
 Step runs the selected count and refreshes the prediction. Replanning,
 new obstacles and changed progress can alter the predicted sequence.
 
+### View GeoSegment diagnostics
+
+The Stage RViz configuration opens **Arips Controller Debugging** with
+`rviz:=true`. The panel switches to GeoSegment diagnostics when it discovers
+the segment server's publisher. It updates while the controller is active,
+including while idle or paused. During a **Nav2 Goal**, the panel shows the
+acknowledged arc ID, its progress and its nominal linear and angular commands.
+**Queue remaining** is nominal time at the latest acknowledged progress.
+**Controller** and **Preview** measure separate parts of the timer callback
+in steady-clock milliseconds. The panel retains its last values and shows
+**Stale** after one second without an update.
+
+The launch enables `FollowPath.enable_diagnostics` by default. Change it live
+or inspect the messages directly with
+
+```bash
+ros2 param set /segment_controller FollowPath.enable_diagnostics true
+ros2 topic echo /arips_controller/segment_diagnostics
+```
+
 ### Controller behavior
 
 [Stage parameters](config/stage_segments.yaml) select a dedicated
@@ -99,16 +119,48 @@ span cannot fit within 10 mm, the fitter subdivides. A checked turn in
 place remains available when a moving approach fails. A continuous path
 can still require a stop for an inner wheel to change direction.
 
+The tight fit is also the fallback. For moving legs with multiple arcs and
+no requested pivot, the [smoothing pass](src/smooth_curve.hpp) averages
+curvature over distance. It preserves the total turn and corrects the
+endpoint by adjusting travel and the intermediate headings. This spreads
+steering over the approach, including a final curve. The controller tries
+progressively shorter smoothing windows if the wider turn does not fit.
+It checks the serialized arcs against the original ordered path (up to
+100 mm, capped by `max_deviation`) and the local footprint check. A candidate
+must use fewer commands than the tight fit. The 10 mm recovery trigger still
+measures the difference from the expected queue endpoint, so deliberate
+rounding does not itself trigger a refit.
+
 The [timing pass](src/fitted_tracker.hpp) limits linear, angular, centrifugal
 and wheel speeds, then propagates acceleration and braking limits in both
 directions. The ramp uses the smaller of `lin_decelleration` and 2 m/s².
 Each 100 ms command carries its share of signed distance and yaw. The
-drive enforces actual wheel ramps. The velocity plugin retains pure pursuit.
+drive enforces actual wheel ramps. A change in curvature can
+limit speed even on a clear path because the drive bounds changes in
+normalized wheel rates. Smoothed curves account for curvature change per
+metre and sample one continuous speed profile at 100 ms intervals. A moving
+refit takes its entry speed from the last retained command, limited by
+the wheel junction and available braking distance. The velocity plugin
+retains pure pursuit.
 
 Preview and execution use independent cursors over the same fitted commands.
 A partial pause, braking or a pose discrepancy triggers a new fit from the
-projected queue endpoint. A starting pose outside the corridor blocks the
-fit. Candidate footprint checks cover the first metre around the predicted
+projected queue endpoint. The 10 mm tight fitting corridor applies to the local reference.
+When localization shifts by more than this, the controller projects the
+corrected pose through committed motion to a feasible queue boundary.
+It blends the XY offset back to zero with a cubic fade over up to 45 cm
+for a 5 cm jump, shortening the blend at a leg boundary. Each correction
+uses the original active leg, so offsets cannot move the deviation limit.
+
+The segment server accepts up to `FollowPath.max_deviation` (0.15 m)
+from the active path. Larger deviations cause a brake and action failure.
+`FollowPath.goal_xy_tolerance` (0.065 m) applies only after the final
+command retires and the robot stops with the required heading. If a shift
+during the last 6.5 cm still projects inside tolerance, the controller
+keeps the queued approach. The tighter segment tolerance still guides
+fitting. Both new parameters are set at startup.
+
+Candidate footprint checks cover the first metre around the predicted
 start. The controller checks the upcoming collision horizon on refill.
 
 The controller pairs odometry and progress with identical timestamps.
@@ -159,6 +211,72 @@ tight turn can trigger unnecessary replans. The regression integrates the
 sent commands separately, checks a 90° arrival and drives 100 mm radius
 S-bends forward and backward without pivot commands.
 The server itself uses TF, odometry and progress.
+
+#### Required tuning-map routes
+
+After every controller code change, run all five routes in the `map_tuning`
+Stage simulation. Use the GeoSegment Stage launch above on `ROS_DOMAIN_ID=42`.
+Run each route independently. With navigation idle, publish its **From** pose
+as a `geometry_msgs/msg/PoseStamped` on `/teleport` with `header.frame_id` set
+to `map`. Confirm the start pose on `/ground_truth` before sending its **To**
+pose to `/navigate_to_pose` as a `nav2_msgs/action/NavigateToPose` goal in the
+same frame.
+
+A route passes when the action returns `SUCCEEDED` and the stopped robot is
+within the configured position and heading tolerances of the **To** pose.
+All five routes must pass. Record the action result and final pose for each.
+
+Translations are `(x, y, z)` in metres. Quaternions are `(x, y, z, w)`.
+The recorded values are rounded. Normalize each quaternion before publishing.
+
+| Scenario | From translation | From quaternion | To translation | To quaternion |
+| --- | --- | --- | --- | --- |
+| Basic straight | `[-2.100, 3.400, 0.000]` | `[0.000, 0.000, 0.000, 1.000]` | `[0.500, 3.400, 0.000]` | `[0.000, 0.000, 0.000, 1.000]` |
+| Medium 180° turn | `[-1.175, 3.441, 0.000]` | `[0.000, 0.000, 0.0, 1.000]` | `[-1.108, 2.364, 0.000]` | `[0.000, 0.000, 1.000, -0.026]` |
+| Bigger 90° turn | `[-1.354, 3.330, 0.000]` | `[0.000, 0.000, 0.024, 1.000]` | `[0.122, 2.124, 0.000]` | `[0.000, 0.000, 0.696, -0.718]` |
+| Some way | `[0.122, 2.124, 0.000]` | `[0.000, 0.000, 0.696, -0.718]` | `[2.491, 4.389, 0.000]` | `[0.000, 0.000, 0.006, 1.000]` |
+| Turnaround | `[2.491, 4.389, 0.000]` | `[0.000, 0.000, 0.006, 1.000]` | `[-0.484, 4.272, 0.000]` | `[0.000, 0.000, 0.999, 0.036]` |
+
+#### Speed and arrival regression
+
+Run each command with a fresh headless Stage launch, diagnostics enabled,
+`odom_drift:=false` and `ROS_DOMAIN_ID=42`. Both tests shut down navigation.
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_tuning_routes.py --csv /tmp/routes.csv
+python3 src/arips_ros2/arips_controller/scripts/check_tuning_routes.py --arrival
+```
+
+The CSV pairs Stage ground truth with the latest controller diagnostics.
+Use the magnitude of the map-frame velocity for speed. The X component
+alone goes to zero when driving along Y. Compare speed dips and elapsed
+time with the same routes before tuning. Check queue depth at dips to
+distinguish commanded braking from running out of commands.
+
+The separate arrival test drives straight into a 0.5 m radius quarter
+circle. Check for over 0.20 m/s through the join, less than 5 degrees of
+turning below 0.05 m/s and a settled goal within tolerance. The low-speed
+measure includes both pivots and turns while crawling. The tighter
+precision checks in `check_navigation.py` remain in effect on its routes.
+
+### Localization jump regression
+
+Build `stage_ros2` alongside the packages above. Start a fresh headless
+segment launch for each run. Keep both terminals on the same isolated
+ROS domain. Run from the workspace root with the sourced overlay.
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_jumps.py --seed 42
+```
+
+Use `--smoke` for one 5 cm shift on a bend or `--random-only` for
+a random out-and-back run. The test publishes relative map translations
+on `/localization_jump` and logs the first affected sample from
+`/localization_jump_applied`. Random radii range from 0 to 5 cm with
+intervals of 0.5 to 3 seconds of simulation time. The seed reproduces
+the requested sequence, while actual application times depend on scheduling.
+The test removes injected translations when checking physical motion and
+keeps them in the map-frame trajectory and endpoint measurements.
 
 For manual runs, shut down Nav2 while Stage still publishes the clock,
 then stop the launch. Otherwise costmap deactivation can wait for simulated
@@ -275,7 +393,8 @@ updated maximum.
 
 ## Cycle diagnostics
 
-The Stage overlay enables `FollowPath.enable_diagnostics` by default. The
+The [velocity-controller Stage overlay](launch/stage_nav2.launch.py) enables
+`FollowPath.enable_diagnostics` by default. The
 plugin default is false. Toggle publication while the controller runs with
 
 ```bash

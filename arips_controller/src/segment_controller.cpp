@@ -5,6 +5,8 @@
 
 #include <arips_base_msgs/msg/geo_segment.hpp>
 #include <arips_base_msgs/msg/geo_segment_progress.hpp>
+#include <arips_controller_msgs/msg/segment_diagnostics.hpp>
+#include <chrono>
 #include <nav2_costmap_2d/costmap_2d_ros.hpp>
 #include <nav2_ros_common/node_thread.hpp>
 #include <nav2_msgs/action/follow_path.hpp>
@@ -30,6 +32,8 @@ using Steps = std_msgs::msg::UInt32;
 using Pause = std_srvs::srv::SetBool;
 using Return = nav2::CallbackReturn;
 using Map = nav2_costmap_2d::Costmap2DROS;
+using SegmentDiagnostics = arips_controller_msgs::msg::SegmentDiagnostics;
+using Steady = std::chrono::steady_clock;
 
 class Server : public nav2::LifecycleNode
 {
@@ -44,6 +48,7 @@ class Server : public nav2::LifecycleNode
   std::shared_ptr<Map> map_;
   std::unique_ptr<nav2::NodeThread> thread_;
   nav2::Publisher<Command>::SharedPtr commands_;
+  nav2::Publisher<SegmentDiagnostics>::SharedPtr diagnostics_;
   nav2::Publisher<State>::SharedPtr state_;
   nav2::Subscription<Odom>::SharedPtr odom_sub_;
   nav2::Subscription<Progress>::SharedPtr progress_sub_;
@@ -52,6 +57,7 @@ class Server : public nav2::LifecycleNode
   rclcpp::Service<Pause>::SharedPtr pause_;
   rclcpp_action::Server<Action>::SharedPtr action_;
   rclcpp::TimerBase::SharedPtr timer_;
+  std::optional<Steady::time_point> previous_cycle_;
   std::shared_ptr<Goal> goal_;
   Odom::ConstSharedPtr odom_, latest_;
   Progress::ConstSharedPtr progress_, report_;
@@ -109,6 +115,15 @@ public:
     }
     use_fused_pose_ = declare_or_get_parameter("use_fused_pose", false);
     config_ = params.snapshot();
+    auto & limits = config_.limits;
+    limits.goal_xy = declare_or_get_parameter("FollowPath.goal_xy_tolerance", limits.goal_xy);
+    limits.max_deviation = declare_or_get_parameter("FollowPath.max_deviation", limits.max_deviation);
+    if (!std::isfinite(limits.goal_xy) || limits.goal_xy <= 0 ||
+      !std::isfinite(limits.max_deviation) || limits.max_deviation <= 0)
+    {
+      RCLCPP_ERROR(get_logger(), "Goal tolerance and max deviation must be finite and positive");
+      return Return::FAILURE;
+    }
     // Keep the child lifecycle node alive across cleanup/reconfigure, like
     // Nav2's planner server. Cleanup releases the layers, not the node.
     if (!map_) {
@@ -127,6 +142,8 @@ public:
       idle_tracker_.emplace(points);
     }, rclcpp::QoS(1).transient_local());
     commands_ = create_publisher<Command>("gseg", rclcpp::QoS(SegmentQueue::capacity));
+    diagnostics_ = create_publisher<SegmentDiagnostics>(
+      "arips_controller/segment_diagnostics", rclcpp::QoS(1));
     state_ = create_publisher<State>("arips_controller/paused", rclcpp::QoS(1).transient_local());
     odom_sub_ = create_subscription<Odom>("odom", [this](Odom::ConstSharedPtr msg) {
       latest_ = msg;
@@ -173,12 +190,12 @@ public:
     map_->activate();
     preview_->on_activate();
     commands_->on_activate();
+    diagnostics_->on_activate();
     state_->on_activate();
     active_ = true;
     setPaused(false);
     timer_ = create_timer(std::chrono::duration<double>(1 / config_.frequency), [this] {
-      cycle();
-      updatePreview();
+      tick();
     });
     createBond();
     return Return::SUCCESS;
@@ -188,6 +205,7 @@ public:
   {
     active_ = false;
     timer_.reset();
+    previous_cycle_.reset();
     if (goal_) {
       brake("deactivated");
       finish(Result::UNKNOWN, "deactivated");
@@ -196,6 +214,7 @@ public:
     clearPreview();
     preview_->on_deactivate();
     commands_->on_deactivate();
+    diagnostics_->on_deactivate();
     state_->on_deactivate();
     map_->deactivate();
     destroyBond();
@@ -214,6 +233,7 @@ public:
     path_sub_.reset();
     preview_.reset();
     commands_.reset();
+    diagnostics_.reset();
     map_->cleanup();
     thread_.reset();
     return Return::SUCCESS;
@@ -462,7 +482,8 @@ private:
         {
           std::lock_guard lock(*map.getMutex());
           FootprintCheck check(map, footprint, local);
-          valid = cursor.prepare(picture.pose, config_.limits, config_.width, std::ref(check)) &&
+          valid = cursor.prepare(picture.pose, config_.limits, config_.width, std::ref(check),
+            queue_.arcs.empty() ? Velocity{} : queue_.arcs.back().velocity) &&
             cursor.safe(picture.pose, horizon, std::ref(check));
         }
         if (valid) {
@@ -491,27 +512,66 @@ private:
     }
   }
 
-  void cycle()
+  void tick()
+  {
+    if (!get_parameter("FollowPath.enable_diagnostics").as_bool()) {
+      previous_cycle_.reset();
+      cycle();
+      updatePreview();
+      return;
+    }
+
+    const auto start = Steady::now();
+    SegmentDiagnostics msg;
+    msg.header.stamp = now();
+    msg.state = cycle();
+    const auto preview_start = Steady::now();
+    updatePreview();
+    const auto end = Steady::now();
+    const auto ms = [](auto duration) {
+        return std::chrono::duration<double, std::milli>(duration).count();
+      };
+    msg.cycle_interval_ms = previous_cycle_ ? ms(start - *previous_cycle_) : 0.;
+    msg.controller_duration_ms = ms(preview_start - start);
+    msg.preview_duration_ms = ms(end - preview_start);
+    previous_cycle_ = start;
+
+    msg.queued_arcs = queue_.arcs.size();
+    msg.queue_remaining = queue_.remaining();
+    if (progress_ && now().seconds() - stamp() <= config_.timeout && !queue_.arcs.empty()) {
+      const auto & arc = queue_.arcs.front();
+      if (arc.id == progress_->id) {
+        msg.executing_id = arc.id;
+        msg.completion_fraction = arc.start;
+        msg.linear_velocity = arc.velocity.v;
+        msg.angular_velocity = arc.velocity.w;
+      }
+    }
+    diagnostics_->publish(msg);
+  }
+
+  const char * cycle()
   {
     if (goal_ && goal_->is_canceling()) {
       if (!paused_) {brake("cancel");}
       finish(Result::NONE, "cancel");
-      return;
+      return "Canceled";
     }
-    if ((!goal_ && !pausing_) || paused_) {return;}
+    if (paused_) {return "Paused";}
+    if (!goal_ && !pausing_) {return "Idle";}
     if (!progress_ || now().seconds() - stamp() > config_.timeout) {
       blocked("stale progress");
-      return;
+      return "Stale progress";
     }
     const bool stopped = retire();
     if (stopped && pausing_) {
       setPaused(true);
-      return;
+      return "Paused";
     }
-    if (!goal_) {return;}
+    if (!goal_) {return "Idle";}
     if (!map_->isCurrent()) {
       blocked("stale costmap");
-      return;
+      return "Stale costmap";
     }
     try {
       const auto pose = currentPose();
@@ -523,17 +583,32 @@ private:
       auto end = pose;
       if (!queue_.sweep(end, check, queue_.arcs.size())) {
         blocked("collision in sent queue");
-        return;
+        return "Collision in sent queue";
       }
-      if (pausing_ || draining_ || (!stopped && queue_.arcs.empty())) {return;}
+      if (pausing_) {return "Pausing";}
+      if (!stopped && queue_.arcs.empty()) {return "Waiting for drive";}
+      if (tracker_.deviation(pose) > config_.limits.max_deviation + 1e-9) {
+        brake("trajectory deviation exceeded");
+        finish(Result::FAILED_TO_MAKE_PROGRESS, "trajectory deviation exceeded");
+        return "Trajectory deviation exceeded";
+      }
+      // A late localization update must not start a new fit once the last
+      // command has finished. An empty queue alone is not proof of arrival.
+      if (stopped && queue_.arrived(tracker_, pose, endpoint_, config_.limits)) {
+        finish(Result::NONE, "reached goal");
+        return "Reached goal";
+      }
       if (stopped && steps_ && !*steps_) {
         steps_.reset();
         setPaused(true);
-        return;
+        return "Paused";
       }
       plan(pose, end, check);
+      if (blocked_since_) {return "Blocked";}
+      return goal_ ? "Tracking" : "Reached goal";
     } catch (const tf2::TransformException & ex) {
       blocked(ex.what());
+      return "Transform unavailable";
     }
   }
 
@@ -561,7 +636,11 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
   auto & arcs = queue_.arcs;
   const double queue_time = get_parameter("FollowPath.queue_time").as_double();
   const double lead_time = get_parameter("FollowPath.lead_time").as_double();
-  if (!arcs.empty() && (!started_ || (!replacing_ &&
+  const bool recover = started_ && !replacing_ && !steps_ && !arcs.empty() &&
+    arcs.back().cursor.offset(end) > fit::corridor &&
+    !queue_.finishApproach(end, endpoint_, config_.limits);
+  if (draining_ && !recover) {return;}
+  if (!arcs.empty() && (!started_ || (!replacing_ && !recover &&
     (arcs.size() >= SegmentQueue::capacity || queue_.remaining() - age >= queue_time))))
   {
     return;
@@ -571,9 +650,16 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
     draining_ = true;
     return;
   }
+  // Prefer a boundary with braking room even if the new path turns sharply.
+  // A short replacement may still be feasible with first-command credit.
+  auto replacementCut = [&]() {
+      auto cut = queue_.recoveryCut(age, config_.width, lead_time, speed(), config_.latency);
+      if (!cut && replacing_) {return queue_.cut(age, config_.width, lead_time);}
+      return cut;
+    };
   std::optional<Cut> cut;
-  if (replacing_) {
-    cut = queue_.cut(age, config_.width, lead_time);
+  if (replacing_ || recover) {
+    cut = replacementCut();
     if (!cut || cut->count >= SegmentQueue::capacity) {
       draining_ = true;
       return;
@@ -581,8 +667,16 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
     end = pose;
     queue_.sweep(end, check, cut->count);
   }
-  auto cursor = (arcs.empty() || replacing_) ? tracker_ : arcs.back().cursor;
-  if (!cursor.prepare(end, config_.limits, config_.width, std::ref(check)) ||
+  auto cursor = (arcs.empty() || replacing_) ? tracker_ :
+    (cut ? arcs[cut->count - 1].cursor : arcs.back().cursor);
+  if (!cut && !arcs.empty() && cursor.done()) {
+    draining_ = true;
+    return;
+  }
+  // Only the retained parent sets the boundary speed, not the current odometry.
+  const auto incoming = arcs.empty() ? Velocity{} :
+    arcs[cut ? cut->count - 1 : arcs.size() - 1].velocity;
+  if (!cursor.prepare(end, config_.limits, config_.width, std::ref(check), incoming) ||
     !cursor.safe(end, config_.rollout.horizon, std::ref(check)))
   {
     tracker_.invalidate();
@@ -600,10 +694,10 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
     return;
   }
   if (cut) {
-    const auto current = queue_.cut(age, config_.width, lead_time);
+    const auto current = replacementCut();
     if (!current || current->count != cut->count) {return;}
   }
-  auto horizon = replacing_ ? 0. : queue_.remaining() - age;
+  auto horizon = cut ? 0. : queue_.remaining() - age;
   while (horizon < queue_time && (!steps_ || *steps_) &&
     (cut || arcs.size() < SegmentQueue::capacity))
   {
@@ -624,9 +718,7 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
         return;
       }
       tracker_ = cursor;
-      if (distance <= config_.limits.xy &&
-        std::abs(angle(endpoint_.yaw - pose.yaw)) <= config_.limits.yaw)
-      {
+      if (queue_.arrived(tracker_, pose, endpoint_, config_.limits)) {
         finish(Result::NONE, "reached goal");
       } else {
         tracker_.invalidate();
@@ -653,7 +745,10 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
         return;
       }
       arcs.resize(cut->count);
-      for (auto & a : arcs) {a.cursor = tracker_;}
+      if (replacing_) {
+        for (auto & a : arcs) {a.cursor = tracker_;}
+      }
+      draining_ = false;
       horizon = queue_.remaining() - age;
       replacing_ = false;
       cut.reset();

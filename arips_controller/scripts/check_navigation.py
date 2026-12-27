@@ -243,7 +243,7 @@ class Check:
         assert self.sent[-1].id < 0 and self.sent[-1].after_id < 0
         print('cancel and brake passed')
 
-    def obstacle(self):
+    def obstacle(self, jump=None):
         # A short burst on the simulated lidar topic adds a virtual return
         # inside the queued sweep just beyond the current footprint.
         x, y, yaw = self.current()
@@ -251,6 +251,8 @@ class Check:
         future = self.send([(x, y, yaw), goal])
         self.wait(lambda: self.progress[max(self.progress)].id >= 0)
         self.settle(.25)
+        if jump:
+            jump()
         before = len(self.sent)
         scan = LaserScan(angle_min=pi-.05, angle_max=pi+.05, angle_increment=.01,
                          range_min=.01, range_max=12., ranges=[.28]*11)

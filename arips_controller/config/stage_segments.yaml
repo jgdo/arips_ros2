@@ -16,6 +16,7 @@ segment_controller:
     use_sim_time: $(var use_sim_time)
     controller_frequency: 25.0
     FollowPath:
+      enable_diagnostics: true
       queue_time: 1.0
       lead_time: 0.1
       max_vel: 0.30
@@ -28,6 +29,8 @@ segment_controller:
       lookahead_dist: 0.10
       lookahead_dist_close_obstacle: 0.08
       segment_xy_tolerance: 0.0025
+      goal_xy_tolerance: 0.065
+      max_deviation: 0.15
       segment_yaw_tolerance: 0.004
       collision_lookahead_time: 1.5
       control_latency: 0.05

@@ -173,3 +173,32 @@
   [Deployment](../../deploy.sh) syncs the upstream source into the robot
   workspace. Build `spatio_temporal_voxel_layer` there and source that
   overlay before restarting Nav2; syncing alone does not update the plugin.
+
+## Diagnosing GeoSegment convergence
+
+For the [segment launch](../../arips_controller/launch/stage_segments.launch.py),
+record `/follow_path/_action/feedback` with hidden topics enabled. During
+planning, [Server::plan](../../arips_controller/src/segment_controller.cpp)
+reports the pose actually used in `feedback.tracking_feedback.robot_pose`.
+The stamp comes from the synchronized progress sample. On hardware,
+`currentPose()` combines fused odom-to-base at that stamp with the latest
+map-to-odom transform. Looking up the entire chain at the feedback stamp
+offline can therefore give a different pose. Feedback can also be absent
+on early returns, so record `/arips_controller/segment_diagnostics` too.
+
+Compare relative wheel and fused motion over matching progress intervals,
+then check map-frame corrections. For final turns, compare wrapped heading
+error to `FollowPath.segment_yaw_tolerance`. The [queue](../../arips_controller/src/segment_queue.hpp)
+uses that same limit for both retaining a shifted final approach and
+accepting arrival. Check drive idle and wheel twist in `retire()` separately.
+
+To distinguish driving through the goal from a rejected stop, align the
+pose samples inside both tolerances with the nearest diagnostics by receipt
+time. Inspect `queue_remaining`, `executing_id` and wheel twist there.
+A nonempty queue prevents arrival even when both errors are small.
+Count actual brakes from the controller's command logs separately from
+cycles reporting `Stale costmap`. In [Server::blocked](../../arips_controller/src/segment_controller.cpp)
+a stale costmap with queued arcs triggers a brake, clears the queue and
+invalidates the fit. Multiple stale cycles can describe a single brake.
+When the map becomes current, check whether the next fit tries to recover
+the exact endpoint while already inside the final XY tolerance.
