@@ -131,21 +131,19 @@ drifting estimate; `/ground_truth` is the true pose in the `map` frame.
 
 ## Direct Nav2 goals
 
-Start Stage as shown above. Leave it running and start Nav2 in a separate
-terminal on the same ROS domain with `arips_launch` and its dependencies sourced.
-
 ```sh
-ros2 launch arips_stage stage_nav2.launch.py
+ros2 launch arips_controller tracking.launch.py
 ```
 
-The [navigation-only launch](launch/stage_nav2.launch.py) uses the shared
-[Nav2 parameters](../arips_launch/params/nav2.yaml) with simulation time.
-It omits the ARIPS behavior tree plugins and selects a [Stage tree](config/navigate_to_pose.xml)
-that computes one path at the start of each navigation goal and follows it
-without replanning. It starts no ARIPS action servers. Keep the default
-`/dscan` topic so both costmaps receive the laser data.
+This starts Stage and the regular [Nav2 launch](../arips_launch/launch/nav2.launch.py)
+with its [parameters](../arips_launch/params/nav2.yaml), simulation time and a
+[tree without doors](config/navigate_to_pose_replanning.xml). It starts no
+ARIPS action servers. With Stage already running, add `start_stage:=false`.
+Keep the default `/dscan` topic so both costmaps receive the laser data. See
+the [controller notes](../arips_controller/README.md#path-tracking-on-cmd_vel)
+for replanning and for running the same tree on the robot.
 
-The Stage Nav2 launch also enables `plan_preview`. While navigation is idle,
+The launch also enables `plan_preview`. While navigation is idle,
 publish a `geometry_msgs/msg/PoseStamped` in the `map` frame to `/plan_goal`
 to plan without driving. In RViz, add a Path display on `/planned_path`
 with Transient Local durability to see the latest successful plan.
@@ -158,19 +156,11 @@ ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
     "{pose: {header: {frame_id: map}, pose: {position: {x: -1.4, y: 3.25}, orientation: {w: 1.0}}}}"
 ```
 
-## Running the Stage navigation behavior on the robot
-
-`ros2 launch arips_stage real_nav2.launch.py` uses the same behavior tree
-with wall time and the robot's existing localization and sensor inputs. Build
-and source the current `arips_launch` overlay first. It installs both
-`plan_preview` and the controller's `arips_launch::RotationPathHandler` plugin.
-
-Run just one Nav2 instance on the robot's ROS domain. If the lifecycle manager
-reports `Failed to change state for node: controller_server` while the latest
-controller log shows successful plugin initialization, compare the process IDs
-in the launch logs. An earlier failed launch can leave Nav2 processes running
-with the same lifecycle service names. Stop the processes from the failed
-launch before retrying.
+Run just one Nav2 instance per ROS domain. If the lifecycle manager reports
+`Failed to change state for node` while the latest log of that node shows a
+successful initialization, compare the process IDs in the launch logs. An
+earlier failed launch can leave Nav2 processes running with the same lifecycle
+service names. Stop them before retrying.
 
 ## Exporting the world bitmap
 

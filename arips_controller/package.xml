@@ -2,7 +2,7 @@
 <package format="3">
   <name>arips_controller</name>
   <version>0.1.0</version>
-  <description>Segmented differential-drive pursuit and Stage testing tools</description>
+  <description>Path tracking controller and lattice planner plugin of the differential-drive base</description>
   <maintainer email="markprediger@gmail.com">jgdo</maintainer>
   <license>GPL-3.0-only</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
@@ -32,8 +32,8 @@
   <depend>pluginlib</depend>
   <depend>rviz_common</depend>
   <depend>qt6-base-dev</depend>
-  <exec_depend>arips_stage</exec_depend>
-  <exec_depend>arips_launch</exec_depend>
+  <!-- The launch files here also need arips_launch and, for simulation, arips_stage.
+       Both depend on this package, so declaring them would be a cycle. -->
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>python3-yaml</exec_depend>

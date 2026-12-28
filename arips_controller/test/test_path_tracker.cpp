@@ -268,6 +268,14 @@ TEST(PathTracker, VisitsTheRestOfTheRoute)
   EXPECT_EQ(visits, 3);
 }
 
+TEST(Takeover, IgnoresOnlyEarlyStops)
+{
+  EXPECT_FALSE(isTakeover({0, 0}, .3));
+  EXPECT_TRUE(isTakeover({0, 0}, .6));
+  EXPECT_TRUE(isTakeover({.1, 0}, .1));
+  EXPECT_TRUE(isTakeover({0, -.2}, .1));
+}
+
 TEST(WheelScale, ConvergesOnStraightsAndIgnoresTurns)
 {
   WheelScale scale(1.);

@@ -5,13 +5,10 @@ Panels:
     Property Tree Widget:
       Expanded:
         - /Global Options1
-        - /TF1
         - /TF1/Frames1
         - /Odom1/Shape1
         - /GroundTruth1/Shape1
         - /Compare traj1/Namespaces1
-        - /Path1
-        - /Drive indicator1
       Splitter Ratio: 0.5
     Tree Height: 588
   - Class: rviz_common/Views
@@ -98,8 +95,14 @@ Visualization Manager:
           Value: false
         claw_passive:
           Value: false
+        depth_camera_link:
+          Value: true
+        depth_camera_link_corrected:
+          Value: true
         door_gripper:
           Value: false
+        imu_link:
+          Value: true
         kinect_link:
           Value: false
         laser_frame:
@@ -118,6 +121,8 @@ Visualization Manager:
           Value: false
         odom:
           Value: false
+        rgb_camera_link:
+          Value: true
         right_wheel:
           Value: false
         tool0:
@@ -136,6 +141,8 @@ Visualization Manager:
           odom:
             arips_wheel_center:
               base_link:
+                depth_camera_link_corrected:
+                  {}
                 laser_frame:
                   {}
                 left_wheel:
@@ -143,7 +150,11 @@ Visualization Manager:
                     alu:
                       kinect_link:
                         camera_base:
-                          {}
+                          depth_camera_link:
+                            imu_link:
+                              {}
+                            rgb_camera_link:
+                              {}
                 link_0:
                   link_1:
                     link_2:
@@ -215,7 +226,7 @@ Visualization Manager:
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /dscan
+        Value: /scan_filtered_semantic
       Use Fixed Frame: true
       Use rainbow: true
       Value: true
@@ -336,13 +347,13 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /plan
       Value: true
-    - Alpha: 0.699999988079071
+    - Alpha: 0.30000001192092896
       Binary representation: false
       Binary threshold: 100
       Class: rviz_default_plugins/Map
       Color Scheme: costmap
       Draw Behind: false
-      Enabled: true
+      Enabled: false
       Name: Costmap
       Topic:
         Depth: 5
@@ -358,7 +369,7 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /global_costmap/costmap_updates
       Use Timestamp: false
-      Value: true
+      Value: false
     - Alpha: 1
       Class: rviz_default_plugins/Polygon
       Color: 25; 255; 0
@@ -378,7 +389,7 @@ Visualization Manager:
       Class: rviz_default_plugins/Map
       Color Scheme: costmap
       Draw Behind: false
-      Enabled: true
+      Enabled: false
       Name: Local Costmap
       Topic:
         Depth: 5
@@ -394,25 +405,18 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /local_costmap/costmap_updates
       Use Timestamp: false
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/MarkerArray
-      Enabled: true
+      Enabled: false
       Name: GeoSegment arcs
-      Namespaces:
-        Value: true
-        arcs: true
-        boundaries: true
-        fitted: true
-        leaders: true
-        reference: true
-        segment_ids: true
+      Namespaces: true
       Topic:
         Depth: 1
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /arips_controller/arc_preview
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Drive indicator
@@ -585,7 +589,7 @@ Visualization Manager:
   Value: true
   Views:
     Current:
-      Angle: -0.02999803051352501
+      Angle: 1.9669532775878906e-06
       Class: rviz_default_plugins/TopDownOrtho
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
@@ -595,11 +599,11 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Scale: 449.1896057128906
+      Scale: 82.97364807128906
       Target Frame: <Fixed Frame>
       Value: TopDownOrtho (rviz_default_plugins)
-      X: -0.967934787273407
-      Y: 0.416951447725296
+      X: -0.07871551811695099
+      Y: 1.4787176847457886
     Saved: ~
 Window Geometry:
   Arips Controller Debugging:
@@ -611,7 +615,7 @@ Window Geometry:
   Hide Right Dock: false
   Navigation 2:
     collapsed: false
-  QMainWindow State: 000000ff00000000fd00000004000000000000015600000416fc0200000007fb0000001200530065006c0065006300740069006f006e00000001e10000009b0000000000000000fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb00000018004e0061007600690067006100740069006f006e00200032000000003a000004160000025900ffffff000000010000010f00000416fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000004b0000000c7fc0100000001fb000000340041007200690070007300200043006f006e00740072006f006c006c0065007200200044006500620075006700670069006e00670100000000000004b00000022f00ffffff00000003000004b0000002ccfc0100000005fb000000100044006900730070006c0061007900730100000000000001ea0000015600fffffffc000001f0000002c00000010000fffffffa000000020200000003fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000000a005600690065007700730100000456000002cc0000009e00fffffffb0000000a0056006900650077007301000002520000025e0000000000000000fb0000000800540069006d00650000000000000004b00000000000000000fb0000000800540069006d00650100000000000004500000000000000000000004b00000034900000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd00000004000000000000015600000416fc0200000007fb0000001200530065006c0065006300740069006f006e00000001e10000009b0000000000000000fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb00000018004e0061007600690067006100740069006f006e00200032000000003a000004160000026900ffffff000000010000010f00000416fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000004b0000000c7fc0100000001fb000000340041007200690070007300200043006f006e00740072006f006c006c0065007200200044006500620075006700670069006e00670100000000000004b00000020700ffffff00000003000004b0000002ccfc0100000005fb000000100044006900730070006c0061007900730100000000000001ea0000015600fffffffc000001f0000002c00000010000fffffffa000000020200000003fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000000a005600690065007700730100000456000002cc0000009e00fffffffb0000000a0056006900650077007301000002520000025e0000000000000000fb0000000800540069006d00650000000000000004b00000000000000000fb0000000800540069006d00650100000000000004500000000000000000000004b00000034900000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Tool Properties:
     collapsed: false
   Views:

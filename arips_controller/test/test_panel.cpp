@@ -5,7 +5,7 @@
 #include <pluginlib/class_loader.hpp>
 #include <rviz_common/panel.hpp>
 
-TEST(Panel, LoadsGateAndDiagnostics)
+TEST(Panel, LoadsPauseAndDiagnostics)
 {
   int argc = 1;
   char name[] = "test_panel";
@@ -18,15 +18,14 @@ TEST(Panel, LoadsGateAndDiagnostics)
   ASSERT_EQ(buttons.size(), 2);
   EXPECT_EQ(buttons.back()->text(), "Step");
   EXPECT_TRUE(buttons.back()->isHidden());
-  EXPECT_EQ(buttons.front()->text(), "Enable velocity");
+  EXPECT_EQ(buttons.front()->text(), "Pause");
   EXPECT_FALSE(buttons.front()->isEnabled());
   for (auto * field : panel->findChildren<QLabel *>()) {
     labels.append(field->text());
   }
-  for (const auto * name : {"Near obstacle", "Speed limit", "Lookahead", "Centrifugal",
-    "Linear", "Angular", "Waiting", "Cycle interval", "Controller", "TF", "Costmap wait",
-    "Simulation", "Publishing", "Scan age", "Static layer", "Obstacle layer", "Inflation layer",
-    "Forced refreshes", "Last refresh", "Last brake"})
+  for (const auto * name : {"Controller state", "Queued arcs", "Linear", "Angular", "Waiting",
+    "Cycle interval", "Controller", "Scan age", "Static layer", "Obstacle layer",
+    "Inflation layer", "Forced refreshes", "Last refresh", "Last brake"})
   {
     EXPECT_TRUE(labels.contains(name)) << name;
   }

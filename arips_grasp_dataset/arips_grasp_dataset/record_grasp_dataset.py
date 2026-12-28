@@ -401,8 +401,6 @@ class DatasetRecorder(Node):
         follow = FollowPath.Goal()
         follow.path = result.result.path
         follow.controller_id = 'FollowPath'
-        follow.goal_checker_id = 'precise_goal_checker'
-        follow.progress_checker_id = 'progress_checker'
         result = self.run_action(self._follow_path, follow, self.args.drive_timeout, step,
                                  'following the path')
         if result.status != GoalStatus.STATUS_SUCCEEDED:
@@ -540,11 +538,9 @@ class DatasetRecorder(Node):
         self.get_logger().info('System ready')
 
     def _nav2_active(self):
-        # velocity_smoother and collision_monitor forward /cmd_vel: when the Nav2 bringup
-        # aborts (e.g. bt_navigator fails to load its BT) they stay inactive and the robot
-        # never moves, although the planner and controller servers are active.
-        for name in ('controller_server', 'planner_server', 'velocity_smoother',
-                     'collision_monitor'):
+        # When the Nav2 bringup aborts (e.g. bt_navigator fails to load its BT), some nodes
+        # may stay inactive. velocity_smoother forwards the door actions to /cmd_vel.
+        for name in ('tracking_controller', 'planner_server', 'velocity_smoother'):
             client = self.create_client(GetState, f'/{name}/get_state')
             try:
                 if not client.wait_for_service(timeout_sec=1.0):

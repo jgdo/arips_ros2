@@ -1,7 +1,8 @@
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <!--
     Default navigate_to_pose behavior tree (nav2.yaml). Follows the semantic route segment by
-    segment: room segments with ComputePathToPose/FollowPath, door segments with CrossDoorStep.
+    segment: room segments with DriveTo (plan, follow, replan when blocked; see below), door
+    segments with CrossDoorStep.
     A room segment followed by a door segment ends early (0.9 m before its end) if the door is
     seen closed there.
     A closed door is opened first (laser based GetDoorState; an open door is crossed directly):
@@ -43,38 +44,8 @@
             />
             <Fallback>
               <Sequence name="FollowSegment">
-                <Sequence name="DriveInRoom" _skipIf="segment_type != 'room'">
-                  <ComputePathToPose goal="{next_goal}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
-                  <Script code="door_ahead_checked := false" />
-                  <!-- Ends when FollowPath ends, or early when the next segment is a door that is
-                       seen closed shortly before the segment end: the door segment then drives to
-                       the grasping approach pose directly instead of first to the segment end. -->
-                  <Parallel success_count="1" failure_count="1">
-                    <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="general_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
-                    <!-- RUNNING while the Fallback succeeds; SUCCESS (inverted FAILURE) once the
-                         door ahead is seen closed. The door state is requested only once. -->
-                    <Inverter>
-                      <KeepRunningUntilFailure>
-                        <Fallback name="KeepDrivingUnlessClosedDoorAhead">
-                          <ScriptCondition code="following_segment_type != 'door' || door_ahead_checked" />
-                          <Inverter>
-                            <IsGoalNearby path="{path}" proximity_threshold="0.9"/>
-                          </Inverter>
-                          <Sequence>
-                            <Script code="door_ahead_checked := true" />
-                            <!-- An unknown state (door not observed well enough) keeps driving. -->
-                            <Fallback>
-                              <Inverter>
-                                <GetDoorState name="CheckDoorAhead" metadata_json="{following_metadata_json}" door_open="{door_ahead_open}" door_angle_deg="{door_angle_deg}" server_timeout="3000" error_msg="{door_state_error_msg}"/>
-                              </Inverter>
-                              <ScriptCondition code="door_ahead_open" />
-                            </Fallback>
-                          </Sequence>
-                        </Fallback>
-                      </KeepRunningUntilFailure>
-                    </Inverter>
-                  </Parallel>
-                </Sequence>
+                <SubTree ID="DriveTo" name="DriveInRoom" _skipIf="segment_type != 'room'" _autoremap="true"
+                         goal="{next_goal}" next_segment_type="{following_segment_type}" next_metadata_json="{following_metadata_json}"/>
                 <Sequence name="OpenAndCrossDoor" _skipIf="segment_type != 'door'">
                   <!-- Remember where the door segment starts (in front of the door, on the door
                        center line) and ends (behind the door). -->
@@ -89,15 +60,14 @@
 
                   <Script code="door_crossed := false" />
                   <Sequence name="OpenDoor" _skipIf="door_open">
-                    <!-- Approach the door handle precisely. push_side: the door opens away from the robot. -->
+                    <!-- Approach the door handle. push_side: the door opens away from the robot. -->
                     <GetDoorGraspingApproachPose
                       metadata_json="{metadata_json}"
                       approach_pose="{door_approach_pose}"
                       push_side="{door_push_side}"
                       server_timeout="3000"
                       error_msg="{door_approach_error_msg}"/>
-                    <ComputePathToPose goal="{door_approach_pose}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
-                    <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="precise_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
+                    <SubTree ID="DriveTo" _autoremap="true" goal="{door_approach_pose}" next_segment_type="none"/>
                     <GrabDoorHandle server_timeout="3000" error_code_id="{door_error_code}" error_msg="{door_error_msg}"/>
 
                     <!-- Push side: unlock the door with the handle and push it partly open while crossing.
@@ -148,22 +118,18 @@
                       <ClearEntireCostmap name="ClearGlobalCostmapAfterPull" service_name="global_costmap/clear_entirely_global_costmap"/>
                       <RetreatFromPivot metadata_json="{metadata_json}" server_timeout="3000" error_code_id="{door_error_code}" error_msg="{door_error_msg}"/>
 
-                      <!-- Return precisely near the approach pose (precise checker: the push arc must start at a fixed radius) and push the door fully open. The target is
+                      <!-- Return near the approach pose (the push arc must start at a fixed radius) and push the door fully open. The target is
                            shifted 0.10 m back (away from the door), right at the approach pose the robot
                            got stuck on the door frame while turning. -->
                       <OffsetPose input_pose="{door_approach_pose}" dx="-0.10" output_pose="{door_reapproach_pose}"/>
-                      <ComputePathToPose goal="{door_reapproach_pose}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
-                      <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="precise_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
+                      <SubTree ID="DriveTo" _autoremap="true" goal="{door_reapproach_pose}" next_segment_type="none"/>
                       <!-- 60 deg: the default 66 deg arc hits the wall behind the robot. -->
                       <DriveAroundPivot metadata_json="{metadata_json}" angle_deg="54.0" server_timeout="3000" error_code_id="{door_error_code}" error_msg="{door_error_msg}"/>
                       <DriveForward server_timeout="3000" error_code_id="{door_error_code}" error_msg="{door_error_msg}"/>
 
                       <!-- Drive back to the start of the door segment (on the door center line in front of
-                           the door) and cross the door from there; the next segment continues from behind the door.
-                           Precise checker: DriveForward ends close to door_start_pose, and with the general
-                           checker the crossing started off-center. -->
-                      <ComputePathToPose goal="{door_start_pose}" path="{path}" planner_id="{selected_planner}" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
-                      <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="precise_goal_checker" server_timeout="3000" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}" tracking_feedback="{tracking_feedback}"/>
+                           the door) and cross the door from there; the next segment continues from behind the door. -->
+                      <SubTree ID="DriveTo" _autoremap="true" goal="{door_start_pose}" next_segment_type="none"/>
                       <!-- Verify that the door really opened (e.g. the gripper may slip off the handle)
                            instead of driving into a closed door. -->
                       <GetDoorState name="VerifyDoorOpened" metadata_json="{metadata_json}" door_open="{door_open}" door_angle_deg="{door_angle_deg}" server_timeout="3000" error_msg="{door_state_error_msg}"/>
@@ -189,6 +155,87 @@
         </KeepRunningUntilFailure>
       </Inverter>
       <ScriptCondition code="!segment_failed" />
+    </Sequence>
+  </BehaviorTree>
+
+  <!--
+    Plans to a goal and follows the path. Used for every drive of the main tree.
+    Plans again only when the controller gives up because an obstacle blocks the path
+    (FollowPath error 106, NO_VALID_CONTROL), at most five times. If the first plan fails, clears
+    the global costmap, waits 500 ms and plans once more. Every other failure ends the drive. navigate_to_pose_replanning.xml in arips_stage has the
+    same sequence without the door check, whose service does not exist there.
+
+    goal: target pose.
+    next_segment_type, next_metadata_json: what follows after this drive. With 'door', the drive
+      ends early and successfully 0.9 m before its end if that door is seen closed, so the door
+      segment can drive to the grasping approach pose directly. Otherwise use 'none'.
+    path, tracking_feedback, error codes and messages: outputs, also read by bt_navigator.
+  -->
+  <BehaviorTree ID="DriveTo">
+    <Sequence>
+      <Script code="door_ahead_checked := false; replanning := false"/>
+      <RecoveryNode name="ReplanWhenBlocked" number_of_retries="5">
+        <Sequence name="PlanAndFollowPath">
+          <!-- The error code of an earlier FollowPath must not hide a failed plan. -->
+          <Script code="following := false"/>
+          <!-- Give an obstacle without a way around it two seconds to move. -->
+          <Fallback name="PlanWithRetries">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="SmacPlannerLattice" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+            <Sequence>
+              <ScriptCondition code="replanning"/>
+              <Sleep msec="1000"/>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="SmacPlannerLattice" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+            </Sequence>
+            <Sequence>
+              <ScriptCondition code="replanning"/>
+              <Sleep msec="1000"/>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="SmacPlannerLattice" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+            </Sequence>
+            <!-- Outdated obstacles may block the first plan: clear them, let the sensors mark
+                 again what they still see, and plan once more. Not after the robot was stopped by
+                 an obstacle: the Kinect may not see it from close up, and the robot would hit it. -->
+            <Sequence name="ClearAndPlan">
+              <ScriptCondition code="!replanning"/>
+              <ClearEntireCostmap name="ClearGlobalCostmapToPlan" service_name="global_costmap/clear_entirely_global_costmap"/>
+              <Sleep msec="500"/>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="SmacPlannerLattice" server_timeout="3000" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+            </Sequence>
+          </Fallback>
+          <Script code="following := true"/>
+          <Parallel success_count="1" failure_count="1">
+            <FollowPath path="{path}" controller_id="FollowPath" server_timeout="3000"
+                        tracking_feedback="{tracking_feedback}"
+                        error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}"/>
+            <!-- RUNNING while the Fallback succeeds; SUCCESS (inverted FAILURE) once the door
+                 ahead is seen closed. The door state is requested only once. -->
+            <Inverter>
+              <KeepRunningUntilFailure>
+                <Fallback name="KeepDrivingUnlessClosedDoorAhead">
+                  <ScriptCondition code="next_segment_type != 'door' || door_ahead_checked"/>
+                  <Inverter>
+                    <IsGoalNearby path="{path}" proximity_threshold="0.9"/>
+                  </Inverter>
+                  <Sequence>
+                    <Script code="door_ahead_checked := true"/>
+                    <!-- An unknown state (door not observed well enough) keeps driving. -->
+                    <Fallback>
+                      <Inverter>
+                        <GetDoorState name="CheckDoorAhead" metadata_json="{next_metadata_json}" door_open="{door_ahead_open}" door_angle_deg="{door_angle_deg}" server_timeout="3000" error_msg="{door_state_error_msg}"/>
+                      </Inverter>
+                      <ScriptCondition code="door_ahead_open"/>
+                    </Fallback>
+                  </Sequence>
+                </Fallback>
+              </KeepRunningUntilFailure>
+            </Inverter>
+          </Parallel>
+        </Sequence>
+        <Sequence name="PathWasBlocked">
+          <ScriptCondition code="following"/>
+          <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="106"/>
+          <Script code="replanning := true"/>
+        </Sequence>
+      </RecoveryNode>
     </Sequence>
   </BehaviorTree>
 </root>

@@ -5,7 +5,6 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(std_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
-  "msg/ControllerDiagnostics.msg"
   "msg/SegmentDiagnostics.msg"
   "msg/TrackingDiagnostics.msg"
   DEPENDENCIES std_msgs)

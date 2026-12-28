@@ -40,10 +40,14 @@ def wait(node, future):
     return future.result()
 
 
-def plan(node, client, request):
+def send(node, client, request):
     handle = wait(node, client.send_goal_async(request))
     assert handle.accepted
-    result = wait(node, handle.get_result_async()).result
+    return wait(node, handle.get_result_async()).result
+
+
+def plan(node, client, request):
+    result = send(node, client, request)
     assert result.error_code == 0 and result.path.poses, result.error_msg
     poses = [p.pose for p in result.path.poses]
     # Original primitives sample up to one grid diagonal apart.
@@ -54,7 +58,7 @@ def plan(node, client, request):
 
 
 def check_oblique_goal(node, client):
-    # A sub-cell goal offset can trigger backtracing of a still-queued node.
+    # A sub-cell goal offset once triggered backtracing of a still-queued node.
     request = ComputePathToPose.Goal()
     request.use_start = True
     request.planner_id = 'SmacPlannerLattice'
@@ -97,6 +101,46 @@ def check_turn(node, client, x, narrow, start_y=3.125):
             assert angle <= distance / 0.35 + 0.001, 'Sharp turn in open space'
 
 
+def check_occupied_goal(node, client):
+    # The padded footprint reaches 0.129 m ahead. The wall starts at x = 4.
+    def request(overlap):
+        goal = ComputePathToPose.Goal()
+        goal.use_start = True
+        goal.planner_id = 'SmacPlannerLattice'
+        goal.start.header.frame_id = goal.goal.header.frame_id = 'map'
+        goal.start.pose.position.x, goal.start.pose.position.y = 2.0, 1.5
+        goal.start.pose.orientation.w = goal.goal.pose.orientation.w = 1.0
+        goal.goal.pose.position.x, goal.goal.pose.position.y = 4.0 - 0.129 + overlap, 2.5
+        return goal
+
+    # A free goal is kept exactly. An occupied one moves away from the wall.
+    for overlap, moved in ((-0.06, (0.0, 0.0)), (0.05, (0.03, 0.1))):
+        goal = request(overlap)
+        end, target = plan(node, client, goal)[-1], goal.goal.pose
+        distance = math.hypot(end.position.x - target.position.x,
+                              end.position.y - target.position.y)
+        print(f'overlap {overlap:.2f} m: goal moved by {distance:.3f} m')
+        assert moved[0] - 1e-6 <= distance <= moved[1] + 1e-6
+        assert abs(end.orientation.z) < 1e-6, 'Heading changed'
+    result = send(node, client, request(0.2))
+    assert result.error_code == ComputePathToPose.Result.GOAL_OCCUPIED, result.error_code
+
+
+def check_tight_goal(node, client):
+    """A free goal 6 mm from a wall is reached from any position within a grid cell."""
+    for offset in range(0, 50, 5):
+        request = ComputePathToPose.Goal()
+        request.use_start = True
+        request.planner_id = 'SmacPlannerLattice'
+        request.start.header.frame_id = request.goal.header.frame_id = 'map'
+        request.start.pose.position.x = 2.0 + 0.001 * offset
+        request.start.pose.position.y = 1.5
+        request.start.pose.orientation.w = request.goal.pose.orientation.w = 1.0
+        request.goal.pose.position.x, request.goal.pose.position.y = 4.0 - 0.129 - 0.006, 2.5
+        end, goal = plan(node, client, request)[-1].position, request.goal.pose.position
+        assert math.hypot(end.x - goal.x, end.y - goal.y) < 1e-6
+
+
 def run(node, params):
     qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     publisher = node.create_publisher(OccupancyGrid, 'map', qos)
@@ -122,6 +166,8 @@ def run(node, params):
             client = ActionClient(node, ComputePathToPose, 'compute_path_to_pose')
             assert client.wait_for_server(timeout_sec=5)
             check_oblique_goal(node, client)
+            check_occupied_goal(node, client)
+            check_tight_goal(node, client)
             check_turn(node, client, 2.025, narrow=False)
             check_turn(node, client, 6.025, narrow=True)
             check_turn(node, client, 6.0, narrow=True, start_y=3.1)
@@ -145,3 +191,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+    print('passed')

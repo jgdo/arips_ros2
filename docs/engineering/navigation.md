@@ -30,35 +30,11 @@
   costmap to the incoming map. The differential-drive primitives include
   in-place rotations. Reverse expansion lets the planner generate reverse
   segments.
-- [FollowPath](../../arips_launch/params/nav2.yaml) runs differential-drive
-  MPPI. The linear and angular command delays are in seconds. At 20 Hz the
-  configured 50 ms delay is one prediction step. Keep path orientations and
-  co-located poses when supplying in-place turns. Lyrical's feasible handler
-  splits the path **before** a rotation. With just one yaw change the next
-  segment can include the outgoing drive immediately. The
-  [ARIPS handler](../../arips_launch/src/rotation_path_handler.cpp) holds the
-  exit pose until the same position and heading tolerances used for reversals
-  are met. MPPI can still make small position corrections during a turn.
-  To check this after a Nav2 upgrade, simulate a straight drive from (0, 0)
-  to (0.4, 0), reverse to (0.2, 0) at yaw zero, repeat (0.2, 0) at yaw π/2,
-  then drive to (0.2, 0.3). Verify the robot turns at the pivot before
-  driving along +Y. Repeat with intermediate headings at the pivot.
-  On tight lattice arcs, check `/cmd_vel_nav` before changing the progress
-  timeout. With a 0.64 rad heading change over 7 cm, weighting the combined
-  position and yaw error in PathAlignCritic at 20 produced near-zero
-  commands and error 105 in Stage. Position-only alignment allowed shortcuts
-  on 50 cm diameter semicircles. The [tracking critic](../../arips_launch/src/lattice_tracking_critic.cpp)
-  projects predicted poses onto the local polyline, interpolates the supplied
-  yaw along the shortest angular interval and weights distance and heading
-  separately through the final approach. A zero-length pivot still uses
-  the goal critics. After building and sourcing the overlay, run
-  `ROS_DOMAIN_ID=42 python3 src/arips_ros2/arips_launch/test/check_controller_turn.py`
-  from the workspace with the domain idle. This free-space replay measures
-  radial and tangent errors throughout a delayed 180° turn. Compare tracking
-  against the returned path endpoint because the lattice planner can
-  terminate at a nearby grid pose.
-  The YAML retains the original RPP and feasible handler blocks together
-  with instructions for restoring both under the existing behavior tree IDs.
+- [nav2.yaml](../../arips_launch/params/nav2.yaml) is the only configuration
+  for `/cmd_vel` navigation, on the robot and in Stage. The
+  [tracking controller](../../arips_controller/README.md#path-tracking-on-cmd_vel)
+  is the `FollowPath` server and hosts the local costmap. See
+  [below](#regular-navigation-with-doors) for its place in the door behavior.
 - The ARIPS [generator settings](../../arips_launch/config/smac_lattice/config.json)
   and [generated primitives](../../arips_launch/config/smac_lattice/primitives.json)
   are installed in `arips_launch`. To regenerate them, use the
@@ -81,8 +57,7 @@
   Straight tails cannot dilute the cost of a sharp corner. The configured
   lattice search disables analytic expansion because a direct Reeds-Shepp
   connection can bypass those costs for an entire short U-turn. This increases
-  search work. The larger approach iteration budget helps the planner reach
-  the requested heading before accepting a nearby pose in a narrow aisle.
+  search work.
 
   Stock Lyrical Smac ignores `extra_cost` in lattice JSON. The local
   [Nav2 patch](../../patches/nav2-1.5.3-lattice-extra-cost.patch) exports the
@@ -141,13 +116,12 @@
   `ROS_DOMAIN_ID=42 python3 src/arips_ros2/arips_launch/test/check_lattice_turns.py`.
   It starts a temporary planner server on a synthetic map, checks the curvature
   of an open U-turn and verifies the final pose in a narrow aisle at two grid
-  alignments. An oblique goal exercises the tolerance fallback. Consecutive
+  alignments. It also checks oblique goals, goals that touch a wall and free goals 6 mm from a wall. Consecutive
   poses must stay within one grid diagonal, the largest sample spacing in
   the installed lattice. The test does not send velocity commands.
 
-  [The build](../../arips_launch/CMakeLists.txt) sets the planner selector in
-  Nav2's multi-goal tree. When changing planner IDs, check that selector and
-  the Stage and route graph trees as well as `planner_plugins`.
+  When changing planner IDs, check the behavior trees in `arips_launch` and
+  `arips_stage` as well as `planner_plugins`.
 - [Plan preview](../../arips_launch/scripts/plan_preview) starts with
   [Nav2](../../arips_launch/launch/nav2.launch.py). Send a
   `geometry_msgs/msg/PoseStamped` to `/plan_goal` in the `map` frame.
@@ -158,17 +132,15 @@
   In RViz, use a Path display on `/planned_path` with Transient Local durability.
   The node retains the latest successful path until replaced or shut down.
   Failed requests log a warning and leave that path unchanged.
-- [Nav2's local costmap](../../arips_launch/params/nav2.yaml) keeps `/dscan`
-  on a 2D obstacle layer for ray-traced clearing. Denoising runs after lidar
-  marking and before the Spatio-Temporal Voxel Layer (STVL) so it does not
-  remove already-filtered Kinect returns that project to non-adjacent cells.
-  Inflation runs after both sensors contribute.
+- Both [costmaps](../../arips_launch/params/nav2.yaml) keep `/dscan` on a 2D
+  layer for ray-traced clearing and take the Kinect cloud through the
+  Spatio-Temporal Voxel Layer (STVL).
 - STVL uses `depth_camera_link_corrected` as the sensor origin even though
   the points are expressed in `base_link`. Kinect obstacles expire by time
   decay; the latest cloud is consumed once so a stopped publisher cannot
   keep refreshing old marks. Keep the voxel size aligned with the costmap
   resolution: STVL projects each occupied voxel column into a single cell.
-- STVL publishes occupied voxels as `sensor_msgs/msg/PointCloud2` on
+- With `publish_voxel_map: true` (currently off), STVL publishes occupied voxels as `sensor_msgs/msg/PointCloud2` on
   `/local_costmap/local_costmap/stvl_layer/voxel_grid`. The `Local voxels` RViz display subscribes
   directly; the legacy voxel marker converter expects a different type.
   The stock Lyrical STVL 2.7.0 build does not activate this publisher.
@@ -179,9 +151,15 @@
   ```sh
   git clone --branch ros2 https://github.com/SteveMacenski/spatio_temporal_voxel_layer.git src/spatio_temporal_voxel_layer
   git -C src/spatio_temporal_voxel_layer switch --detach 279f067988e803eb0eb4d8668d01ca284c6b60e0
+  git -C src/spatio_temporal_voxel_layer apply ../arips_ros2/patches/stvl-279f067-disable-source.patch
   colcon build --packages-select openvdb_vendor spatio_temporal_voxel_layer
   source install/setup.bash
   ```
+
+  The [patch](../../patches/stvl-279f067-disable-source.patch) also discards the
+  waiting cloud when a source is switched off. Without it, the next update marks
+  that cloud again: in a simulation, marks survived 5 of 15 switches in the
+  local and 2 of 15 in the global costmap, and none with the patch.
 
   Building `openvdb_vendor` from source requires
   `ros-lyrical-ament-cmake-vendor-package` even when
@@ -195,9 +173,7 @@
 
 ### Kinect obstacles with the tracking controller
 
-[tracking.yaml](../../arips_controller/config/tracking.yaml) is separate from
-`nav2.yaml` and has its own STVL layers. STVL has no rate limit of its own. It
-keeps the newest cloud and marks it at the costmap update, so
+STVL has no rate limit of its own. It keeps the newest cloud and marks it at the costmap update, so
 `update_frequency: 3.0` limits the global costmap to 3 clouds per second (and
 its lidar updates too). Do not set `expected_update_rate` on the cloud:
 the robot would stop whenever the Kinect is off.
@@ -206,6 +182,13 @@ Keep `voxel_decay` of the local costmap well above `blocked_timeout` and
 `route_blocked_timeout` plus the planning retries of the behavior tree. The
 Kinect cannot see an obstacle directly in front of the stopped robot, so its
 marks are not refreshed. If they expire, the robot drives on into it.
+
+For the same reason, the behavior trees clear the global costmap only when the
+first plan of a drive fails, not after an obstacle has stopped the robot. In
+Stage, clearing in that case made the robot drive into an obstacle that it had
+approached to 0.3 m (`kinect_close` part). Clearing keeps the free space that
+`MapClearingObstacleLayer` has seen. Otherwise outdated map obstacles would
+return for three updates, longer than the 500 ms wait.
 
 The `kinect`, `decay` and `load` parts of
 [check_tracking.py](../../arips_controller/scripts/check_tracking.py) cover
@@ -228,6 +211,77 @@ to 65 % of the map obstacle cells in lidar reach, mostly wall edges shifted by
 one or two cells. With `keep_distance: 0.10`, 12 to 17 % were cleared at the
 end of these recordings. `keep_distance` should stay above the usual
 localization error, or walls get gaps.
+
+## Localization scan input
+
+slam_toolbox localization reads `scan_filtered_semantic`, not `/dscan`
+([config](../../arips_launch/params/slam_localization.yaml)).
+[door_laser_filter](../../arips_semantic_map/src/arips_semantic_map/door_laser_filter.py)
+publishes it by invalidating points near door pivots, so localization gets no scans
+unless that node runs; `localization.launch.py` starts it. Mapping and the costmaps
+still read `/dscan`.
+
+## Regular navigation with doors
+
+- **One drive sequence.** Every drive of the
+  [door behavior](../../arips_launch/behavior_trees/door_opening_behavior.xml)
+  uses its `DriveTo` subtree: plan, follow, plan again when blocked. The
+  [Stage tree](../../arips_stage/config/navigate_to_pose_replanning.xml) repeats
+  the sequence, because `DriveTo` contains `GetDoorState` and that service does
+  not exist in Stage. Change both together. The subtree needs
+  `_autoremap="true"`: Nav2 nodes read `node` from the blackboard when they are
+  constructed.
+- **Two sources for /cmd_vel.** The tracking controller publishes to `/cmd_vel`
+  directly. The door actions and behaviors publish to `/cmd_vel_nav`, which the
+  velocity smoother forwards. The smoother repeats zero commands for
+  `velocity_timeout` after an action. The controller treats foreign commands as
+  a takeover, but ignores zeros during the first 0.5 s of a goal. Keep
+  `velocity_timeout` (0.25 s) below that.
+- **Clear service.** The controller provides
+  `/local_costmap/clear_entirely_local_costmap`, which the tree calls after
+  pulling a door. In stock Nav2 the controller server provides it.
+- **Kinect off during door actions.** The Kinect would mark the leaf, the frame
+  and the robot's own arm, and those marks would block the next drive for
+  `voxel_decay`. [KinectPause](../../arips_actions/arips_actions/kinect_pause.py)
+  switches the voxel layers off through `/local_costmap/pointcloud/toggle_enabled`
+  and the same service of the global costmap while `DriveAroundPivot`,
+  `RetreatFromPivot`, `DriveForward`, `CrossDoorStep` or `MoveArm` runs. It
+  switches them on again before the result is sent. If a server is killed during
+  an action, they stay off until the next of these actions ends or Nav2
+  restarts. Set `kinect_toggle_services` to `['']` to disable this.
+- **Clearing only the Kinect layer.** Do not use `ClearEntireCostmap` with
+  `plugins: [stvl_layer]`. In Nav2 1.5.3 it keeps the voxels, so the marks come
+  back, and it resets the combined global costmap, where walls outside the area
+  of the next update stay missing.
+- **Occupied goals.** Smac's own `tolerance` can end with a wrong heading, so
+  [PreciseLattice](../../arips_controller/src/precise_lattice.cpp) looks for a
+  [free position](../../arips_controller/src/free_goal.hpp) with the same
+  heading instead. On a recorded costmap this shifted the handle approach by
+  36 mm at the push side of the door at (-0.69, 2.00) and by 90 mm at the door
+  at (-2.96, 3.50). Both sides of the door at (1.16, 1.94) could not be planned
+  (error 206) because of clutter in the recorded map.
+- **Tight goals.** All poses of a lattice search have the offset of its start
+  within their grid cells, so a search ends up to half a cell beside the goal
+  per axis. With only a few millimetres of space at the door handle, it failed
+  with "no valid path found" (error 208) depending on where the robot stood: on
+  a recorded costmap, 27 of 40 starts failed. `PreciseLattice` then searches
+  again with the offset of the goal and corrects the start of the path instead,
+  which solved all 40. The distance of the handle approach pose is `door_dist`
+  and `push_door_dist` in
+  [its server](../../arips_actions/arips_actions/get_door_grasping_approach_pose.py).
+- **Removed message.** After a message is removed from `arips_controller_msgs`,
+  an incremental build can leave a Python module that fails to import with
+  `undefined symbol`. Delete the `build` and `install` folders of that package
+  on every machine and build it again.
+- **Pull side in Gazebo.** The simulated gripper can slip off the handle, so the
+  leaf stays closed. This also happens with the earlier MPPI navigation and
+  does not point to a navigation problem.
+- **Late TF.** In a hardware comparison, a 25 Hz controller missed seven
+  deadlines in two goals while waiting for `map` to `odom`. With SLAM Toolbox's
+  `restamp_tf` set to true, `transform_publish_period` to 0.015 s and
+  `transform_timeout` to 0.2 s, seven goals had none. The settings were changed
+  together. Restamping keeps TF current even if localization stalls, so check
+  scan freshness separately.
 
 ## Diagnosing GeoSegment convergence
 

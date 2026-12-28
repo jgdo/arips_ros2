@@ -1,4 +1,6 @@
 #include "collision.hpp"
+#include "free_goal.hpp"
+#include <chrono>
 #include <nav2_smac_planner/smac_planner_lattice.hpp>
 #include <pluginlib/class_list_macros.hpp>
 
@@ -13,12 +15,100 @@ class PreciseLattice : public nav2_smac_planner::SmacPlannerLattice
     return {p.pose.position.x, p.pose.position.y, tf2::getYaw(p.pose.orientation)};
   }
 
+  double goal_reach_ = .1;
+
 public:
+  void configure(
+    const nav2::LifecycleNode::WeakPtr & parent, std::string name,
+    nav2::TransformBuffer::SharedPtr tf,
+    std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap) override
+  {
+    nav2_smac_planner::SmacPlannerLattice::configure(parent, name, tf, costmap);
+    goal_reach_ = parent.lock()->declare_or_get_parameter(
+      name + ".nearest_free_goal_distance", goal_reach_);
+  }
+
+  // Ends at the exact goal. Only if that is occupied, end at a free pose
+  // nearby with the same heading.
   nav_msgs::msg::Path createPlan(
     const Stamped & start, const Stamped & goal, const std::vector<Stamped> & via,
     std::function<bool()> canceled) override
   {
-    auto plan = nav2_smac_planner::SmacPlannerLattice::createPlan(start, goal, via, canceled);
+    using Clock = std::chrono::steady_clock;
+    const auto begin = Clock::now();
+    const Pose wanted = planar(goal);
+    std::vector<Pose> nearby;
+    bool occupied;
+    {
+      const auto footprint = _costmap_ros->getRobotFootprint();
+      std::lock_guard lock(*_costmap->getMutex());
+      FootprintCheck blocked(*_costmap, footprint, {});
+      occupied = blocked(wanted);
+      if (occupied) {nearby = freeGoals(wanted, goal_reach_, blocked);}
+    }
+    if (!occupied) {return planTo(start, goal, via, canceled);}
+
+    std::vector<Pose> failed;  // Searched without a result.
+    for (const auto & pose : nearby) {
+      // Neighbors of a failed pose most likely fail for the same reason.
+      if (std::any_of(failed.begin(), failed.end(), [&](Pose f) {
+          return std::hypot(f.x - pose.x, f.y - pose.y) < .03;
+        })) {continue;}
+      auto target = goal;
+      target.pose.position.x = pose.x;
+      target.pose.position.y = pose.y;
+      try {
+        auto plan = planTo(start, target, via, canceled);
+        RCLCPP_WARN(_logger, "Goal is occupied, planning to a free pose %.0f mm away",
+          1000 * std::hypot(pose.x - wanted.x, pose.y - wanted.y));
+        return plan;
+      } catch (const nav2_core::GoalOccupied &) {
+        // The search rounds the goal to its grid. Rejected at once, try the next.
+      } catch (const nav2_core::NoValidPathCouldBeFound &) {
+        failed.push_back(pose);
+      }
+      // A search without a result can take long.
+      if (failed.size() >= 3 || Clock::now() - begin > std::chrono::seconds(2)) {break;}
+    }
+    throw nav2_core::GoalOccupied(nearby.empty() ?
+      "Goal is occupied and no pose nearby is free" :
+      "Goal is occupied and no free pose nearby can be reached");
+  }
+
+private:
+  nav_msgs::msg::Path planTo(
+    const Stamped & start, const Stamped & goal, const std::vector<Stamped> & via,
+    std::function<bool()> canceled)
+  {
+    try {
+      return planFrom(start, start, goal, via, canceled);
+    } catch (const nav2_core::NoValidPathCouldBeFound &) {
+      // All poses of a search have the offset of its start within their cells, so
+      // it ends up to half a cell beside the goal per axis. Close to an obstacle
+      // that pose may be occupied although the goal is free. Search again with
+      // the offset of the goal and correct the start instead.
+      const double cell = _costmap->getResolution();
+      auto aligned = start;
+      auto & from = aligned.pose.position;
+      from.x += std::remainder(goal.pose.position.x - from.x, cell);
+      from.y += std::remainder(goal.pose.position.y - from.y, cell);
+      try {
+        return planFrom(start, aligned, goal, via, canceled);
+      } catch (const nav2_core::StartOccupied &) {
+        // Only the shifted start is. Report the first failure.
+      }
+      throw;
+    }
+  }
+
+  // Plans from start to goal. The lattice search begins at search_start, at
+  // most half a cell away per axis.
+  nav_msgs::msg::Path planFrom(
+    const Stamped & start, const Stamped & search_start, const Stamped & goal,
+    const std::vector<Stamped> & via, std::function<bool()> canceled)
+  {
+    auto plan = nav2_smac_planner::SmacPlannerLattice::createPlan(
+      search_start, goal, via, canceled);
     auto & points = plan.poses;
     if (points.empty()) {
       return plan;
@@ -66,7 +156,6 @@ public:
     throw nav2_core::NoValidPathCouldBeFound("Adjusted lattice path intersects obstacle");
   }
 
-private:
   // Length for the whole correction, at most one cell diagonal.
   static constexpr double short_span = .4;
 

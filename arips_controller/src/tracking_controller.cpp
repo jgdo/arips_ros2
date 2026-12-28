@@ -4,6 +4,7 @@
 
 #include <arips_controller_msgs/msg/tracking_diagnostics.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
+#include <nav2_costmap_2d/clear_costmap_service.hpp>
 #include <nav2_msgs/action/follow_path.hpp>
 #include <nav2_ros_common/node_thread.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -38,6 +39,7 @@ class TrackingServer : public nav2::LifecycleNode
 
   std::shared_ptr<SegmentCostmap> map_;
   std::unique_ptr<nav2::NodeThread> thread_;
+  std::unique_ptr<nav2_costmap_2d::ClearCostmapService> clear_;
   SegmentCostmap::RefreshStats refresh_;
   nav2::Publisher<Twist>::SharedPtr commands_;
   nav2::Publisher<Diagnostics>::SharedPtr diagnostics_;
@@ -60,6 +62,7 @@ class TrackingServer : public nav2::LifecycleNode
   WheelScale scale_;
   double slip_until_ = 0, last_motion_ = 0, last_cycle_ = 0, last_fresh_ = 0, held_since_ = 0;
   // The route ahead: last check, first time it was blocked, travel to contact.
+  double accepted_ = 0;  // Start of the current goal.
   double route_checked_ = 0, blocked_since_ = 0, route_contact_ = INFINITY;
   bool active_ = false, paused_ = false;
   std::optional<Steady::time_point> previous_;
@@ -77,6 +80,8 @@ public:
         "local_costmap", get_namespace(), get_parameter("use_sim_time").as_bool());
     }
     map_->configure();
+    clear_ = std::make_unique<nav2_costmap_2d::ClearCostmapService>(
+      std::static_pointer_cast<nav2::LifecycleNode>(shared_from_this()), *map_);
     thread_ = std::make_unique<nav2::NodeThread>(map_);
     commands_ = create_publisher<Twist>("cmd_vel", rclcpp::QoS(1));
     diagnostics_ = create_publisher<Diagnostics>(
@@ -93,11 +98,16 @@ public:
       if (msg->data) {slip_until_ = now().seconds() + .5;}
     }, rclcpp::QoS(10));
     // Any other source of velocity takes over. Do not react to our own.
+    // The velocity smoother still repeats the stop of a finished door action
+    // when the next goal starts.
     rclcpp::SubscriptionOptions options;
     options.ignore_local_publications = true;
     twist_sub_ = rclcpp::create_subscription<Twist>(*this, "cmd_vel",
-      rclcpp::SensorDataQoS(), [this](Twist::ConstSharedPtr) {
-        if (goal_ && !paused_) {finish(Result::FAILED_TO_MAKE_PROGRESS, "cmd_vel takeover", false);}
+      rclcpp::SensorDataQoS(), [this](Twist::ConstSharedPtr msg) {
+        const auto & twist = msg->twist;
+        if (goal_ && !paused_ &&
+          isTakeover({twist.linear.x, twist.angular.z}, now().seconds() - accepted_))
+        {finish(Result::FAILED_TO_MAKE_PROGRESS, "cmd_vel takeover", false);}
       }, options);
     pause_ = rclcpp_lifecycle::LifecycleNode::create_service<Pause>("arips_controller/set_paused",
       [this](Pause::Request::SharedPtr req, Pause::Response::SharedPtr res) {
@@ -156,6 +166,7 @@ public:
     reference_.reset();
     predicted_.reset();
     state_.reset();
+    clear_.reset();
     map_->cleanup();
     thread_.reset();
     return Return::SUCCESS;
@@ -312,6 +323,7 @@ private:
       if (goal_->is_canceling()) {goal_->canceled(old);} else {goal_->abort(old);}
     }
     goal_ = goal;
+    accepted_ = now().seconds();
     tracker_.reset();
     stop_reason_.clear();
     held_since_ = route_checked_ = blocked_since_ = 0;

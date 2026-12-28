@@ -8,237 +8,62 @@ bt_navigator:
     # Default is 1000 ms. BT service/action nodes (e.g. /compute_semantic_route) are not
     # discovered within 1 s on this setup, which makes BT loading and activation fail.
     wait_for_service_timeout: 10000
-    navigators: ['navigate_to_pose', 'navigate_through_poses']
+    navigators: ['navigate_to_pose']
     navigate_to_pose:
       plugin: nav2_bt_navigator::NavigateToPoseNavigator
-    navigate_through_poses:
-      plugin: nav2_bt_navigator::NavigateThroughPosesNavigator
     default_nav_to_pose_bt_xml: $(find-pkg-share arips_launch)/behavior_trees/door_opening_behavior.xml
     plugin_lib_names: ['arips_nav2_bt_plugins_route_counter', 'arips_nav2_bt_plugins_compute_semantic_route', 'arips_nav2_bt_plugins_pop_next_semantic_route_segment', 'arips_nav2_bt_plugins_cross_door_step', 'arips_nav2_bt_plugins_grab_door_handle', 'arips_nav2_bt_plugins_get_door_grasping_approach_pose', 'arips_nav2_bt_plugins_get_door_state', 'arips_nav2_bt_plugins_drive_around_pivot', 'arips_nav2_bt_plugins_retreat_from_pivot', 'arips_nav2_bt_plugins_drive_forward', 'arips_nav2_bt_plugins_move_arm', 'arips_nav2_bt_plugins_offset_pose']
-    #default_nav_to_pose_bt_xml: $(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml
-    default_nav_through_poses_bt_xml: $(find-pkg-share arips_launch)/behavior_trees/navigate_through_poses_w_replanning_and_recovery.xml
     always_reload_bt_xml: true
-    
-controller_server:
+
+tracking_controller:
   ros__parameters:
     use_sim_time: false
-    # MPPI starts each prediction from measured velocity.
-    odom_topic: /odom
     controller_frequency: 25.0
-    costmap_update_timeout: 0.3
-    min_x_velocity_threshold: 0.001
-    min_y_velocity_threshold: 0.0
-    min_theta_velocity_threshold: 0.001
-    failure_tolerance: 0.3
-    progress_checker_plugins: ['progress_checker']
-    goal_checker_plugins: ['general_goal_checker', 'precise_goal_checker', 'coarse_goal_checker']
-    # Graceful reached the door grasp approach pose 30/30 times within 3 cm / 2 deg in sim.
-    # RPP+RotationShim failed ~15% (spun in place near the goal), MPPI 0/10, DWB stopped short.
-    # The earlier MPPI result predates the orientation and delay settings below.
-    controller_plugins: ['FollowPath']
-    progress_checker:
-      plugin: nav2_controller::PoseProgressChecker
-      required_movement_angle: 0.15
-      required_movement_radius: 0.05
-      movement_time_allowance: 100.0
-    general_goal_checker:
-      plugin: nav2_controller::SimpleGoalChecker
-      stateful: true
-      xy_goal_tolerance: 0.02
-      xy_goal_tolerance_buffer: 0.05
-      yaw_goal_tolerance: 0.035
-    # Used by door_opening_behavior.xml to reach the door handle approach pose.
-    # The robot stops as soon as it is inside these tolerances, so they are set below the
-    # required 5 cm to leave some margin (RPP + RotationShim reaches them reliably).
-    precise_goal_checker:
-      plugin: nav2_controller::SimpleGoalChecker
-      stateful: true
-      xy_goal_tolerance: 0.03
-      yaw_goal_tolerance: 0.035
-    # Used by door_opening_behavior.xml for the second approach after pulling the door,
-    # which only needs to be roughly at the approach pose.
-    coarse_goal_checker:
-      plugin: nav2_controller::SimpleGoalChecker
-      stateful: true
-      xy_goal_tolerance: 0.2
-      yaw_goal_tolerance: 0.35
-    PathHandler:
-      plugin: "arips_launch::RotationPathHandler"
-      enforce_path_inversion: true
-      enforce_path_rotation: true
-      # Detect turns smaller than a single lattice heading increment.
-      minimum_rotation_angle: 0.05
-      inversion_xy_tolerance: 0.015
-      inversion_yaw_tolerance: 0.05
-      max_robot_pose_search_dist: 1.0
+    # Motion parameters are read again at the start of every goal.
     FollowPath:
-      plugin: "nav2_mppi_controller::MPPIController"
-      motion_model: "diff_drive"
-      diff_drive:
-        plugin: "mppi::DiffDriveMotionModel"
-      # One command in flight at 20 Hz on both driven axes.
-      model_dt: 0.05
-      model_delay_vx: 0.05
-      model_delay_wz: 0.05
-      open_loop: false
-      time_steps: 20
-      batch_size: 2000
-      iteration_count: 1
-      vx_max: 0.10
-      vx_min: -0.10
-      vy_max: 0.0
-      wz_max: 0.8
-      ax_max: 0.5
-      ax_min: -0.5
-      az_max: 1.5
-      vx_std: 0.05
-      wz_std: 0.25
-      temperature: 0.2
-      TrajectoryValidator:
-        plugin: "mppi::DefaultOptimalTrajectoryValidator"
-        collision_lookahead_time: 1.0
-        consider_footprint: true
-      # No PreferForwardCritic. The lattice already chose the direction.
-      critics: [ConstraintCritic, CostCritic, GoalCritic, GoalAngleCritic,
-                LatticeTrackingCritic, PathFollowCritic]
-      CostCritic:
-        consider_footprint: true
-        trajectory_point_step: 2
-      LatticeTrackingCritic:
-        distance_weight: 90.0
-        heading_weight: 12.0
-      PathFollowCritic:
-        cost_weight: 20.0
-        offset_from_furthest: 1
-        threshold_to_consider: 0.12
-      GoalCritic:
-        cost_weight: 25.0
-        threshold_to_consider: 0.15
-      # Moving segments track interpolated yaw all the way to the endpoint.
-      GoalAngleCritic:
-        cost_weight: 5.0
-        threshold_to_consider: 0.06
-    # To restore RPP, rename FollowPath to MPPI and RPP to FollowPath,
-    # then rename PathHandler to MPPIPathHandler and RPPPathHandler to PathHandler.
-    RPPPathHandler:
-      plugin: "nav2_controller::FeasiblePathHandler"
-      enforce_path_inversion: true
-      max_robot_pose_search_dist: 1.0
-    RPP:
-      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      max_linear_vel: 0.15
-      lookahead_dist: 0.3
-      min_lookahead_dist: 0.15
-      max_lookahead_dist: 0.6
-      lookahead_time: 1.5
-      use_velocity_scaled_lookahead_dist: false
-      min_approach_linear_velocity: 0.03
-      approach_velocity_scaling_dist: 0.4
-      use_collision_detection: true
-      max_allowed_time_to_collision_up_to_carrot: 1.0
-      use_regulated_linear_velocity_scaling: true
-      use_cost_regulated_linear_velocity_scaling: false
-      regulated_linear_scaling_min_radius: 0.5
-      regulated_linear_scaling_min_speed: 0.05
-      use_fixed_curvature_lookahead: false
-      curvature_lookahead_dist: 0.3
-      # RPP must be free to back up when the lookahead point is behind the robot.
-      use_rotate_to_heading: false
-      allow_reversing: true
-      max_angular_accel: 1.0
-    # Unused alternative: Graceful controller.
-    Graceful:
-      plugin: "nav2_graceful_controller::GracefulController"
-      transform_tolerance: 0.5
-      min_lookahead: 0.25
-      max_lookahead: 0.6
-      k_phi: 2.0
-      k_delta: 1.0
-      beta: 0.4
-      lambda: 2.0
-      # Fast between goals; within slowdown_radius of the goal the linear speed ramps
-      # down so the precise goal checker (3 cm / 2 deg) is still reached without overshoot.
-      v_linear_min: 0.03
-      v_linear_max: 0.35
-      v_angular_max: 1.0
-      v_angular_min_in_place: 0.2
-      slowdown_radius: 0.6
-      initial_rotation: true
-      initial_rotation_tolerance: 0.4
-      prefer_final_rotation: true
-      rotation_scaling_factor: 0.7
-      allow_backward: false
-      use_collision_detection: true
-      in_place_collision_resolution: 0.1
-    # Unused alternative: previous DWB setup.
-    DWB:
-      plugin: "dwb_core::DWBLocalPlanner"
-      debug_trajectory_details: True
-      min_vel_x: -0.0
-      min_vel_y: 0.0
-      max_vel_x: 0.2
-      max_vel_y: 0.0
-      max_vel_theta: 0.6
-      min_speed_theta: 0.2
-      min_speed_xy: -0.3
-      max_speed_xy: 0.2
-      acc_lim_x: 0.5
-      acc_lim_y: 0.0
-      acc_lim_theta: 1.0
-      decel_lim_x: -2.0
-      decel_lim_y: 0.0
-      decel_lim_theta: -1.4
-      vx_samples: 20
-      vy_samples: 1
-      vtheta_samples: 20
-      # 1.5 s trajectories near goals close to walls all hit obstacles, so DWB stopped short.
-      sim_time: 0.8
-      linear_granularity: 0.025
-      angular_granularity: 0.025
-      transform_tolerance: 0.5
-      xy_goal_tolerance: 0.05
-      trans_stopped_velocity: 0.05
-      short_circuit_trajectory_evaluation: True
-      stateful: True
-      # critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
-      critics: ["RotateToGoal", "Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
-      BaseObstacle.scale: 0.02
-      PathAlign.scale: 50.0
-      PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 50.0
-      GoalAlign.forward_point_distance: 0.1
-      PathDist.scale: 50.0
-      GoalDist.scale: 50.0
-      RotateToGoal.scale: 50.0
-      RotateToGoal.slowing_factor: 5.0
-      # -1 judged the heading at the end of sim_time (1.5 s), which favoured fast turns
-      # that overshot the goal heading.
-      RotateToGoal.lookahead_time: 0.3
-      PreferForward:
-        classname: "dwb_critics::PreferForwardCritic"
-        scale: 10.0
-        penalty: 1.0
-
-
-smoother_server:
-  ros__parameters:
-    use_sim_time: false
-    smoother_plugins: ['simple_smoother']
-    simple_smoother:
-      plugin: nav2_smoother::SimpleSmoother
-      tolerance: 1.0e-10
-      max_its: 1000
-      do_refinement: true
+      max_vel: 0.30
+      max_rot_vel: 1.15
+      max_centrifugal_accel: 0.2
+      deceleration: 0.6
+      rot_acceleration: 1.5
+      wheel_acceleration: 1.0
+      brake_acceleration: 2.0
+      wheel_distance: 0.324
+      goal_slowdown_distance: 0.35
+      goal_crawl_distance: 0.05
+      goal_approach_speed: 0.10
+      goal_approach_rot_vel: 0.5
+      smoothing_tolerance: 0.03
+      # Smaller values steer back to the path more firmly.
+      convergence_distance: 0.20
+      feedback_fade_distance: 0.10
+      # Time constant for feeding localization shifts into the steering.
+      correction_time: 0.5
+      min_travel: 0.03
+      goal_xy_tolerance: 0.080
+      goal_yaw_tolerance: 0.05235987755982988
+      max_deviation: 0.15
+      control_latency: 0.05
+      data_timeout: 0.5
+      stale_grace_time: 0.2
+      collision_lookahead_time: 1.5
+      # Stop this far before contact. The planner needs a free start pose in
+      # the coarser global costmap to find a way around.
+      obstacle_margin: 0.10
+      blocked_timeout: 3.0
+      # Plan again once an obstacle has been on the route this long, anywhere
+      # in the local costmap. Shorter values react to people walking past.
+      route_blocked_timeout: 1.0
 
 local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: false
-      update_frequency: 10.0
+      update_frequency: 20.0
       publish_frequency: 2.0
-      global_frame: odom
+      global_frame: map
       robot_base_frame: arips_wheel_center
-      transform_tolerance: 1.0
+      transform_tolerance: 0.5
       rolling_window: true
       width: 3
       height: 3
@@ -247,116 +72,43 @@ local_costmap:
       # (0.116 m behind arips_wheel_center).
       footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
       footprint_padding: 0.01
-      # Denoise only lidar cells: the Kinect cloud is already filtered upstream,
-      # and valid Kinect returns can project to non-adjacent cells.
-      plugins: ['obstacle_layer', 'denoise_layer', 'stvl_layer', 'semantic_door_layer', 'inflation_layer']
-      obstacle_layer:
-        plugin: nav2_costmap_2d::ObstacleLayer
-        enabled: true
-        max_obstacle_height: 2.0
-        footprint_clearing_enabled: true
-        observation_sources: scan
-        scan:
-          topic: /dscan
-          max_obstacle_height: 2.0
-          data_type: LaserScan
-          clearing: true
-          marking: true
-          obstacle_max_range: 12.0
-          raytrace_max_range: 12.0
-          obstacle_min_range: 0.235
-          raytrace_min_range: 0.0
-      denoise_layer:
-        plugin: nav2_costmap_2d::DenoiseLayer
-        enabled: true
-        minimal_group_size: 2
-        group_connectivity_type: 8
-      stvl_layer:
-        plugin: spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer
-        enabled: true
-        voxel_size: 0.0125  # Match costmap cells; STVL marks one cell per voxel column.
-        voxel_decay: 3.0
-        decay_model: 0  # Linear decay in seconds.
-        mark_threshold: 1
-        update_footprint_enabled: true
-        combination_method: 1  # Max: keep lidar obstacles.
-        publish_voxel_map: true
-        observation_sources: pointcloud
-        pointcloud:
-          topic: /kinect/points2_corrected
-          sensor_frame: depth_camera_link_corrected
-          data_type: PointCloud2
-          filter: passthrough
-          min_obstacle_height: 0.25
-          max_obstacle_height: 1.5
-          # Use time decay rather than treating the entire camera frustum as visible.
-          clearing: true
-          marking: true
-          obstacle_range: 3.0
-          clear_after_reading: true  # A stalled cloud stream must not refresh old voxels.
-      semantic_door_layer:
-        plugin: arips_nav2_costmap_plugins::SemanticDoorLayer
-        enabled: true
-        semantic_map_topic: /semantic_map
-        transform_tolerance: 0.5
-        door_thickness: 0.0
-      inflation_layer:
-        plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 3.0
-        # Cover the padded footprint for MPPI collision checks.
-        inflation_radius: 0.35
-      always_send_full_costmap: true
-
-    local_costmap_client:
-      ros__parameters:
-        use_sim_time: false
-    local_costmap_rclcpp_node:
-      ros__parameters:
-        use_sim_time: false
-
-global_costmap:
-  global_costmap:
-    ros__parameters:
-      use_sim_time: false
-      update_frequency: 1.0
-      publish_frequency: 1.0
-      global_frame: map
-      robot_base_frame: arips_wheel_center
-      transform_tolerance: 1.0
-      # Regular octagon, 0.43 m between parallel sides, centered on base_link
-      # (0.116 m behind arips_wheel_center).
-      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
-      footprint_padding: 0.03
-      resolution: 0.05  # Match /map and the differential-drive lattice.
-      track_unknown_space: false
-      plugins: ['static_layer', 'obstacle_layer', 'stvl_layer', 'semantic_door_layer', 'inflation_layer']
+      # Door edges come after all sensors, so nothing can clear them.
+      plugins: [static_layer, obstacle_layer, stvl_layer, semantic_door_layer, inflation_layer]
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
         map_topic: /map
         map_subscribe_transient_local: true
+      # Lidar obstacles. Also removes map obstacles that the lidar sees through.
       obstacle_layer:
-        plugin: nav2_costmap_2d::ObstacleLayer
-        enabled: true # laser updates needed so moved obstacles (e.g. the opened door leaf) are planned around
+        plugin: arips_nav2_costmap_plugins::MapClearingObstacleLayer
+        min_views: 3  # Costmap updates that see the cell free.
+        keep_distance: 0.10  # Keep the map this close to a lidar obstacle.
+        cleared_time: 60.0  # Restore the map this long after the last view.
         observation_sources: scan
         scan:
           topic: /dscan
           max_obstacle_height: 2.0
+          observation_persistence: 0.15
+          expected_update_rate: 0.3
           data_type: LaserScan
           clearing: true
           marking: true
           obstacle_max_range: 12.0
           raytrace_max_range: 12.0
           obstacle_min_range: 0.235
-          raytrace_min_range: 0.0
+      # Obstacles that only the Kinect sees. The newest cloud is marked once per
+      # costmap update. Without a cloud the layer stays empty and current.
       stvl_layer:
         plugin: spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer
         enabled: true
-        voxel_size: 0.05  # Match global costmap (/map) resolution.
-        voxel_decay: 8.0   # Retain Kinect-only obstacles long enough to route around them.
-        decay_model: 0     # Linear decay in seconds.
+        voxel_size: 0.025  # Match the costmap cells.
+        # Outlast slowing down, blocked_timeout and planning. The Kinect cannot
+        # see an obstacle right in front of the stopped robot.
+        voxel_decay: 5.0
+        decay_model: 0  # Linear decay in seconds.
         mark_threshold: 1
         update_footprint_enabled: true
-        combination_method: 1  # Max: preserve static map and lidar obstacles.
+        combination_method: 1  # Max: keep map and lidar obstacles.
         publish_voxel_map: false
         observation_sources: pointcloud
         pointcloud:
@@ -369,7 +121,7 @@ global_costmap:
           clearing: true
           marking: true
           obstacle_range: 3.0
-          clear_after_reading: true
+          clear_after_reading: true  # A stalled cloud must not refresh old voxels.
       semantic_door_layer:
         plugin: arips_nav2_costmap_plugins::SemanticDoorLayer
         enabled: true
@@ -378,97 +130,99 @@ global_costmap:
         door_thickness: 0.0
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 5.0
-        inflation_radius: 0.7
-      always_send_full_costmap: true
+        inflation_radius: 0.35
+        cost_scaling_factor: 3.0
 
-    global_costmap_client:
-      ros__parameters:
-        use_sim_time: false
-    global_costmap_rclcpp_node:
-      ros__parameters:
-        use_sim_time: false
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: false
+      global_frame: map
+      robot_base_frame: arips_wheel_center
+      update_frequency: 3.0  # Also limits how often Kinect clouds are added.
+      publish_frequency: 1.0
+      resolution: 0.05
+      # Regular octagon, 0.43 m between parallel sides, centered on base_link
+      # (0.116 m behind arips_wheel_center).
+      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
+      footprint_padding: 0.03
+      # Door edges come after all sensors, so nothing can clear them.
+      plugins: [static_layer, obstacle_layer, stvl_layer, semantic_door_layer, inflation_layer]
+      static_layer:
+        plugin: nav2_costmap_2d::StaticLayer
+        map_topic: /map
+        map_subscribe_transient_local: true
+      # Lidar obstacles. Also removes map obstacles that the lidar sees through.
+      obstacle_layer:
+        plugin: arips_nav2_costmap_plugins::MapClearingObstacleLayer
+        min_views: 3  # Costmap updates that see the cell free.
+        keep_distance: 0.10  # Keep the map this close to a lidar obstacle.
+        cleared_time: 60.0  # Restore the map this long after the last view.
+        observation_sources: scan
+        scan:
+          topic: /dscan
+          max_obstacle_height: 2.0
+          data_type: LaserScan
+          clearing: true
+          marking: true
+          obstacle_max_range: 12.0
+          raytrace_max_range: 12.0
+          obstacle_min_range: 0.235
+      # Obstacles that only the Kinect sees. The newest cloud is marked once per
+      # costmap update. Without a cloud the layer stays empty and current.
+      stvl_layer:
+        plugin: spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer
+        enabled: true
+        voxel_size: 0.05  # Match the costmap cells.
+        voxel_decay: 5.0
+        decay_model: 0  # Linear decay in seconds.
+        mark_threshold: 1
+        update_footprint_enabled: true
+        combination_method: 1  # Max: keep map and lidar obstacles.
+        publish_voxel_map: false
+        observation_sources: pointcloud
+        pointcloud:
+          topic: /kinect/points2_corrected
+          sensor_frame: depth_camera_link_corrected
+          data_type: PointCloud2
+          filter: passthrough
+          min_obstacle_height: 0.25
+          max_obstacle_height: 1.5
+          clearing: true
+          marking: true
+          obstacle_range: 3.0
+          clear_after_reading: true  # A stalled cloud must not refresh old voxels.
+      semantic_door_layer:
+        plugin: arips_nav2_costmap_plugins::SemanticDoorLayer
+        enabled: true
+        semantic_map_topic: /semantic_map
+        transform_tolerance: 0.5
+        door_thickness: 0.0
+      inflation_layer:
+        plugin: nav2_costmap_2d::InflationLayer
+        inflation_radius: 0.7
+        cost_scaling_factor: 5.0
 
 planner_server:
   ros__parameters:
     use_sim_time: false
     expected_planner_frequency: 5.0
-    planner_plugins: ['SmacPlannerLattice']
+    planner_plugins: [SmacPlannerLattice]
     SmacPlannerLattice:
-      plugin: nav2_smac_planner::WeightedSmacPlannerLattice
-      # Collision checks use the padded global_costmap footprint in arips_wheel_center.
+      plugin: arips_controller::PreciseLattice
       lattice_filepath: $(find-pkg-share arips_launch)/config/smac_lattice/weighted_primitives.json
       allow_reverse_expansion: true
       reverse_penalty: 6.5
-      allow_unknown: false
-      tolerance: 0.1
+      tolerance: 0.0
+      # If the exact goal is occupied, end at the nearest free pose this close [m].
+      nearest_free_goal_distance: 0.10
       # Direct Reeds-Shepp connections bypass the weighted lattice.
       analytic_expansion_max_length: 0.0
-      # Allow the search to reach the heading bin in confined turns.
-      max_on_approach_iterations: 1000
       non_straight_penalty: 1.0
       # Preserve collision-checked arcs and in-place turns.
       smooth_path: false
       rotation_penalty: 5.0
       cost_penalty: 3.0
-    # Retain NavFn as an inactive alternative.
-    GridBased:
-      plugin: nav2_navfn_planner::NavfnPlanner
-      tolerance: 0.5
-      use_astar: false
-      allow_unknown: true
-
-route_server:
-  ros__parameters:
-    use_sim_time: false
-    boundary_radius_to_achieve_node: 1.0
-    radius_to_achieve_node: 2.0
-    smooth_corners: true
-    graph_filepath: "/tmp/arips_route_graph.geojson"
-    operations: ['AdjustSpeedLimit', 'ReroutingService', 'CollisionMonitor']
-    ReroutingService:
-      plugin: nav2_route::ReroutingService
-    AdjustSpeedLimit:
-      plugin: nav2_route::AdjustSpeedLimit
-    CollisionMonitor:
-      plugin: nav2_route::CollisionMonitor
-      max_collision_dist: 3.0
-    edge_cost_functions: ['DistanceScorer', 'CostmapScorer']
-    DistanceScorer:
-      plugin: nav2_route::DistanceScorer
-    CostmapScorer:
-      plugin: nav2_route::CostmapScorer
-
-# Not used by this robot; required because nav2_bringup's navigation_launch.py always starts it.
-docking_server:
-  ros__parameters:
-    use_sim_time: false
-    base_frame: arips_wheel_center
-    fixed_frame: odom
-    odom_topic: /odom
-    controller_frequency: 50.0
-    initial_perception_timeout: 5.0
-    wait_charge_timeout: 5.0
-    dock_approach_timeout: 30.0
-    undock_linear_tolerance: 0.05
-    undock_angular_tolerance: 0.1
-    max_retries: 3
-    dock_backwards: false
-    dock_prestaging_tolerance: 0.5
-    dock_plugins: ['simple_charging_dock']
-    simple_charging_dock:
-      plugin: opennav_docking::SimpleChargingDock
-
-waypoint_follower:
-  ros__parameters:
-    use_sim_time: false
-    loop_rate: 20
-    stop_on_failure: false
-    waypoint_task_executor_plugins: ['wait_at_waypoint']
-    wait_at_waypoint:
-      plugin: nav2_waypoint_follower::WaitAtWaypoint
-      enabled: false
-      waypoint_pause_duration: 0
 
 behavior_server:
   ros__parameters:
@@ -490,6 +244,8 @@ behavior_server:
     wait:
       plugin: nav2_behaviors::Wait
 
+# Only for the door actions and behavior_server. tracking_controller ramps its own
+# commands and publishes to /cmd_vel directly.
 velocity_smoother:
   ros__parameters:
     use_sim_time: false
@@ -503,43 +259,17 @@ velocity_smoother:
     odom_topic: /odom
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
-    velocity_timeout: 1.0
-
-collision_monitor:
-  ros__parameters:
-    use_sim_time: false
-    base_frame_id: arips_wheel_center
-    odom_frame_id: odom
-    cmd_vel_in_topic: /cmd_vel_smoothed
-    cmd_vel_out_topic: /cmd_vel
-    state_topic: collision_monitor_state
-    transform_tolerance: 0.5
-    source_timeout: 5.0
-    base_shift_correction: true
-    polygons: ['FootprintStop']
-    observation_sources: ['scan']
-    scan:
-      type: scan
-      topic: /dscan
-      min_height: 0.0
-      max_height: 1.0
-      enabled: false
-    FootprintStop:
-      type: polygon
-      action_type: stop
-      # Same octagon as the costmap footprint (centered on base_link).
-      points: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
-      min_points: 4
-      visualize: false
-      polygon_subsample: 5
-      enabled: false
+    # After the last command, zeros continue this long. They must end before
+    # tracking_controller takes them for a takeover.
+    velocity_timeout: 0.25
 
 lifecycle_manager_navigation:
   ros__parameters:
     use_sim_time: false
     autostart: true
     # Default is 4.0 s. DDS discovery on this setup (ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET,
-    # many running nodes) is slow enough that the controller_server bond is not seen in time
+    # many running nodes) is slow enough that a bond is not seen in time
     # right after the local costmap starts, which aborts the whole bringup.
     bond_timeout: 20.0
-    node_names: ['controller_server', 'smoother_server', 'planner_server', 'route_server', 'behavior_server', 'bt_navigator', 'waypoint_follower', 'velocity_smoother', 'collision_monitor', 'docking_server']
+    # bt_navigator last: if it fails to load a tree, the others still work.
+    node_names: [planner_server, tracking_controller, behavior_server, velocity_smoother, bt_navigator]

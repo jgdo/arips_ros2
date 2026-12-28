@@ -196,9 +196,12 @@ class TrackingCheck(JumpCheck):
         assert error(held, self.current())[0] < .1
         print('cancel passed')
 
+        # A stop that arrives right after the start still belongs to the last door action.
         future, _ = self.straight(.7)
         self.moving()
-        self.settle(.4)
+        self.twist.publish(TwistStamped())
+        self.settle(.8)
+        assert not future.done()
         self.twist.publish(TwistStamped())
         assert self.result(future).status == GoalStatus.STATUS_ABORTED
         assert 'takeover' in future.result().result.error_msg
@@ -393,8 +396,47 @@ class TrackingCheck(JumpCheck):
         assert status == GoalStatus.STATUS_ABORTED and len(self.plans) == 1 and gap > 0
         assert all(marked) and hypot(self.current()[0]-place[0], self.current()[1]-place[1]) < .01
 
+    def kinect_close(self):
+        """An obstacle on the goal that the Kinect loses from view as the robot gets close."""
+        self.start_kinect()
+        start, goal = (-2.1, 3.4, 0.), (.5, 3.4, 0.)
+        for distance in (.75, .9, 1.05):
+            self.hide()
+            self.settle(6.)
+            self.place(start)
+            self.plans.clear()
+            future = self.send([goal])
+            self.wait(lambda: goal[0] - self.current()[0] < distance, 30.)
+            self.show(goal[0], goal[1])
+            status, gap = self.finish(future, 40.)
+            print(f'{distance} m: status {status}, {len(self.plans)} plans, '
+                  f'smallest gap {1000*gap:.0f} mm', flush=True)
+            assert status == GoalStatus.STATUS_ABORTED and gap > 0
+
+    def recovery(self):
+        """Outdated obstacles do not end a goal, real ones do."""
+        self.start_kinect()
+        start, goal = (-1., 3.4, 0.), (.5, 3.4, 0.)
+        self.place(start)
+        self.show(goal[0], goal[1])
+        self.settle(1.5)
+        assert self.marked('global_costmap')
+        self.plans.clear()
+        status, _ = self.finish(self.send([goal]), 15.)
+        print(f'real obstacle: status {status}, {len(self.plans)} plans', flush=True)
+        assert status == GoalStatus.STATUS_ABORTED and not self.plans
+        self.settle(1.)
+        self.hide()
+        assert self.marked('global_costmap')
+        future = self.send([goal])
+        self.wait(lambda: self.plans, 3.)
+        delay = (max(self.truth) - self.seen) * 1e-9
+        status = self.result(future, 30.).status
+        print(f'outdated obstacle: planned {delay:.1f} s after it was last seen, status {status}')
+        assert delay < 4. and status == GOOD  # Before voxel_decay.
+
     def decay(self):
-        """Kinect obstacles are forgotten 8 s after they were last seen."""
+        """Kinect obstacles are forgotten 5 s after they were last seen."""
         self.start_kinect()
         start, goal = (-2.1, 3.4, 0.), (.5, 3.4, 0.)
         for name in self.costmaps:
@@ -407,7 +449,7 @@ class TrackingCheck(JumpCheck):
             self.wait(lambda: not self.marked(name), 15.)
             age = (max(self.truth) - self.seen) * 1e-9
             print(f'{name}: forgotten after {age:.1f} s', flush=True)
-            assert 7.5 < age < 9.5
+            assert 4.5 < age < 6.5
 
         # Gone and forgotten during the wait: drive on with the same plan.
         # The default route_blocked_timeout is too short to wait for that.
@@ -429,7 +471,7 @@ class TrackingCheck(JumpCheck):
         self.show(x + .9, 3.4)
         self.settle(1.)
         self.hide()
-        self.wait(lambda: max(self.truth) - self.seen > 5.5e9, 10.)
+        self.wait(lambda: max(self.truth) - self.seen > 2.5e9, 10.)
         self.set_paused(False)
         result = self.result(future, 30.)
         blocked = sum(d.state == 'Blocked' for d in self.diagnostics) / 25
@@ -546,6 +588,8 @@ PARTS = {
     'obstacle': TrackingCheck.obstacle,
     'early': TrackingCheck.early,
     'kinect': TrackingCheck.kinect,
+    'kinect_close': TrackingCheck.kinect_close,
+    'recovery': TrackingCheck.recovery,
     'decay': TrackingCheck.decay,
     'map_clearing': TrackingCheck.map_clearing,
     'load': TrackingCheck.load,

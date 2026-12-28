@@ -281,6 +281,13 @@ private:
   }
 };
 
+// A command of another publisher ends the goal. A stop right after the start
+// may still belong to the action before it.
+inline bool isTakeover(Velocity cmd, double goal_age)
+{
+  return cmd.v || cmd.w || goal_age > .5;
+}
+
 // Commands act after a delay. Replay the ones not yet visible in the pose.
 class CommandHistory
 {
