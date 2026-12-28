@@ -16,3 +16,8 @@
   For motor diagnostics, use `state_interfaces_broadcaster` names and values
   topics instead of the removed `/dynamic_joint_states`. The STS hardware
   interface implementation lives in a separate workspace package.
+- If `ros2_control_node` dies in `SCS::syncReadBegin()` right after the servo
+  port opens, the STS driver build predates the initialization of its sync-read
+  members (`SCS.h`). The crash depends on leftover heap contents, so an old
+  build can work for weeks and then fail on every launch; update and rebuild
+  `sts_hardware_interface` on the robot.
