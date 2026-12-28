@@ -11,6 +11,7 @@ import time
 
 import rclpy
 from arips_action_msgs.action import DriveForward
+from arips_actions.kinect_pause import KinectPause
 from geometry_msgs.msg import Twist, TwistStamped
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -67,7 +68,7 @@ class DriveForwardServer(Node):
                 ('tf_wait_timeout_s', 5.0),
                 ('control_rate_hz', 20.0),
                 ('enable_stamped_cmd_vel', True),
-                # Input of the Nav2 velocity smoother (shared with controller_server and
+                # Input of the Nav2 velocity smoother (shared with
                 # behavior_server), so commands do not compete with its output on /cmd_vel.
                 ('cmd_vel_topic', '/cmd_vel_nav'),
             ],
@@ -104,7 +105,7 @@ class DriveForwardServer(Node):
             self,
             DriveForward,
             'drive_forward',
-            execute_callback=self.execute_callback,
+            execute_callback=KinectPause(self).wrap(self.execute_callback),
             goal_callback=self._goal_callback,
             cancel_callback=lambda _: CancelResponse.ACCEPT,
             callback_group=callback_group,

@@ -15,6 +15,7 @@ import time
 
 import rclpy
 from arips_action_msgs.action import DriveAroundPivot
+from arips_actions.kinect_pause import KinectPause
 from geometry_msgs.msg import Twist, TwistStamped
 from rclpy.action import ActionServer
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -76,7 +77,7 @@ class DriveAroundPivotServer(Node):
                 ('timeout_factor', 3.0),
                 ('control_rate_hz', 20.0),
                 ('enable_stamped_cmd_vel', True),
-                # Input of the Nav2 velocity smoother (shared with controller_server and
+                # Input of the Nav2 velocity smoother (shared with
                 # behavior_server), so commands do not compete with its output on /cmd_vel.
                 ('cmd_vel_topic', '/cmd_vel_nav'),
             ],
@@ -109,7 +110,7 @@ class DriveAroundPivotServer(Node):
             self,
             DriveAroundPivot,
             'drive_around_pivot',
-            execute_callback=self.execute_callback,
+            execute_callback=KinectPause(self).wrap(self.execute_callback),
             callback_group=ReentrantCallbackGroup(),
         )
         self.get_logger().info('drive_around_pivot action server ready')

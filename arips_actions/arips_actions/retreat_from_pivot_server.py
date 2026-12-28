@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 
 import rclpy
 from arips_action_msgs.action import RetreatFromPivot
+from arips_actions.kinect_pause import KinectPause
 from geometry_msgs.msg import Twist, TwistStamped
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
@@ -115,7 +116,7 @@ class RetreatFromPivotServer(Node):
                 ('timeout_factor', 3.0),
                 ('control_rate_hz', 20.0),
                 ('enable_stamped_cmd_vel', True),
-                # Input of the Nav2 velocity smoother (shared with controller_server and
+                # Input of the Nav2 velocity smoother (shared with
                 # behavior_server), so commands do not compete with its output on /cmd_vel.
                 ('cmd_vel_topic', '/cmd_vel_nav'),
             ],
@@ -178,7 +179,7 @@ class RetreatFromPivotServer(Node):
             self,
             RetreatFromPivot,
             'retreat_from_pivot',
-            execute_callback=self.execute_callback,
+            execute_callback=KinectPause(self).wrap(self.execute_callback),
             goal_callback=self._goal_callback,
             cancel_callback=lambda _: CancelResponse.ACCEPT,
             callback_group=callback_group,

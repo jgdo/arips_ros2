@@ -1,0 +1,23 @@
+diff --git a/spatio_temporal_voxel_layer/src/spatio_temporal_voxel_layer.cpp b/spatio_temporal_voxel_layer/src/spatio_temporal_voxel_layer.cpp
+index 92cac0f..cce6245 100644
+--- a/spatio_temporal_voxel_layer/src/spatio_temporal_voxel_layer.cpp
++++ b/spatio_temporal_voxel_layer/src/spatio_temporal_voxel_layer.cpp
+@@ -495,6 +495,9 @@ void SpatioTemporalVoxelLayer::BufferEnablerCallback(
+   )
+ /*****************************************************************************/
+ {
++  // Not during an update: it would mark clouds that it has already read.
++  // Same lock order as updateBounds.
++  std::lock_guard<std::recursive_mutex> lock(_voxel_grid_lock);
+   buffer->Lock();
+   if (buffer->IsEnabled() != request->data) {
+     buffer->SetEnabled(request->data);
+@@ -504,6 +507,8 @@ void SpatioTemporalVoxelLayer::BufferEnablerCallback(
+       response->message = "Enabling sensor";
+     } else if (subcriber) {
+       subcriber->unsubscribe();
++      // The newest cloud may still wait for the next update.
++      buffer->ResetAllMeasurements();
+       ResetGrid();
+       response->message = "Disabling sensor";
+     }

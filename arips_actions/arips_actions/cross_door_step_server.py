@@ -3,6 +3,7 @@ import time
 
 import rclpy
 from arips_action_msgs.action import CrossDoorStep
+from arips_actions.kinect_pause import KinectPause
 from geometry_msgs.msg import Twist, TwistStamped
 from rclpy.action import ActionServer
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -33,7 +34,7 @@ class CrossDoorStepServer(Node):
                 ('min_forward_speed', 0.02),
                 ('ramp_gain', 1.5),
                 ('enable_stamped_cmd_vel', True),
-                # Input of the Nav2 velocity smoother (shared with controller_server and
+                # Input of the Nav2 velocity smoother (shared with
                 # behavior_server), so commands do not compete with its output on /cmd_vel.
                 ('cmd_vel_topic', '/cmd_vel_nav'),
                 # Abort the goal with FAILURE if it is not finished within this time
@@ -76,7 +77,7 @@ class CrossDoorStepServer(Node):
             self,
             CrossDoorStep,
             'cross_door_step',
-            execute_callback=self.execute_callback,
+            execute_callback=KinectPause(self).wrap(self.execute_callback),
             callback_group=ReentrantCallbackGroup(),
         )
 

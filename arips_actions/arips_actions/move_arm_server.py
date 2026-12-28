@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 import rclpy
 from arips_action_msgs.action import MoveArm
+from arips_actions.kinect_pause import KinectPause
 from geometry_msgs.msg import Pose
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
@@ -96,7 +97,7 @@ class MoveArmServer(Node):
             GetCartesianPath, p('compute_cartesian_path_service'), callback_group=cb)
         self._action_server = ActionServer(
             self, MoveArm, 'move_arm',
-            execute_callback=self.execute_callback,
+            execute_callback=KinectPause(self).wrap(self.execute_callback),
             cancel_callback=lambda _goal: CancelResponse.ACCEPT,
             callback_group=cb)
         self.get_logger().info('MoveArm server ready')
