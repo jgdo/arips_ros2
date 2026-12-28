@@ -78,10 +78,10 @@ define arips position
   # Robot shape: the footprint octagon of arips_launch/params/nav2.yaml
   # (0.43 m between parallel sides, without the 0.01 m costmap padding).
   # Block points are relative to the bounding box center; the octagon is
-  # centered on base_link, which is 0.10 m behind arips_wheel_center (the
-  # position model origin, i.e. the drive center), hence origin [-0.1 ...].
+  # centered on base_link, which is 0.116 m behind arips_wheel_center (the
+  # position model origin, i.e. the drive center), hence origin [-0.116 ...].
   size [0.43 0.43 0.165]
-  origin [-0.1 0 0 0]
+  origin [-0.116 0 0 0]
   # Keep child models in the robot frame so the laser z is independent of body height.
   stack_children 0
   block

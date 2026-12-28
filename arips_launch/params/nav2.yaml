@@ -244,8 +244,8 @@ local_costmap:
       height: 3
       resolution: 0.025
       # Regular octagon, 0.43 m between parallel sides, centered on base_link
-      # (0.10 m behind arips_wheel_center).
-      footprint: '[[0.115, -0.089], [0.115, 0.089], [-0.011, 0.215], [-0.189, 0.215], [-0.315, 0.089], [-0.315, -0.089], [-0.189, -0.215], [-0.011, -0.215]]'
+      # (0.116 m behind arips_wheel_center).
+      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
       footprint_padding: 0.01
       # Denoise only lidar cells: the Kinect cloud is already filtered upstream,
       # and valid Kinect returns can project to non-adjacent cells.
@@ -324,8 +324,8 @@ global_costmap:
       robot_base_frame: arips_wheel_center
       transform_tolerance: 1.0
       # Regular octagon, 0.43 m between parallel sides, centered on base_link
-      # (0.10 m behind arips_wheel_center).
-      footprint: '[[0.115, -0.089], [0.115, 0.089], [-0.011, 0.215], [-0.189, 0.215], [-0.315, 0.089], [-0.315, -0.089], [-0.189, -0.215], [-0.011, -0.215]]'
+      # (0.116 m behind arips_wheel_center).
+      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
       footprint_padding: 0.03
       resolution: 0.05  # Match /map and the differential-drive lattice.
       track_unknown_space: false
@@ -528,7 +528,7 @@ collision_monitor:
       type: polygon
       action_type: stop
       # Same octagon as the costmap footprint (centered on base_link).
-      points: '[[0.115, -0.089], [0.115, 0.089], [-0.011, 0.215], [-0.189, 0.215], [-0.315, 0.089], [-0.315, -0.089], [-0.189, -0.215], [-0.011, -0.215]]'
+      points: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
       min_points: 4
       visualize: false
       polygon_subsample: 5
