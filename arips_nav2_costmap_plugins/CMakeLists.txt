@@ -23,6 +23,7 @@ find_package(tf2_ros REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/line_rasterizer.cpp
+  src/map_clearing_obstacle_layer.cpp
   src/semantic_door_layer.cpp
 )
 
@@ -35,6 +36,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   arips_semantic_map_msgs::arips_semantic_map_msgs__rosidl_typesupport_cpp
   geometry_msgs::geometry_msgs__rosidl_typesupport_cpp
   nav2_costmap_2d::nav2_costmap_2d_core
+  nav2_costmap_2d::layers
   nav2_ros_common::nav2_ros_common
   pluginlib::pluginlib
   rclcpp::rclcpp
@@ -71,6 +73,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_semantic_door_layer test/test_semantic_door_layer.cpp)
   target_link_libraries(test_semantic_door_layer ${PROJECT_NAME})
+
+  ament_add_gtest(test_map_clearing_obstacle_layer test/test_map_clearing_obstacle_layer.cpp)
+  target_link_libraries(test_map_clearing_obstacle_layer ${PROJECT_NAME})
 endif()
 
 ament_export_include_directories(include/${PROJECT_NAME})
