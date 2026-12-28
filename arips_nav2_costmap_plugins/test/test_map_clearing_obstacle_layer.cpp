@@ -182,16 +182,18 @@ TEST_F(MapClearing, ReturnsAfterTimeoutWithoutAMapUpdate)
   EXPECT_EQ(cost(1.525, 2.025), LETHAL_OBSTACLE);
 }
 
-TEST_F(MapClearing, ResetForgets)
+TEST_F(MapClearing, ResetForgetsObstaclesOnly)
 {
   create();
   map->points = {{1.525, 2.025}};
   look({{3.025, 2.025}});
   update(3);
+  EXPECT_EQ(cost(3.025, 2.025), LETHAL_OBSTACLE);
   look({{0.525, 3.025}});
   layer->reset();
   update();
-  EXPECT_EQ(cost(1.525, 2.025), LETHAL_OBSTACLE);
+  EXPECT_NE(cost(1.525, 2.025), LETHAL_OBSTACLE);
+  EXPECT_NE(cost(3.025, 2.025), LETHAL_OBSTACLE);
 }
 
 TEST_F(MapClearing, DoorStaysAlthoughSeenThrough)

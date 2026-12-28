@@ -47,8 +47,9 @@ void MapClearingObstacleLayer::matchSize()
 void MapClearingObstacleLayer::reset()
 {
   std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
+  // Clearing forgets obstacles. Keep what the lidar has seen free, otherwise
+  // outdated map obstacles would return until they are seen free again.
   ObstacleLayer::reset();
-  views_.clear();
 }
 
 void MapClearingObstacleLayer::updateBounds(
