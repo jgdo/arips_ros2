@@ -10,11 +10,13 @@ find_package(nav_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
     "msg/Point2D.msg"
     "msg/Door.msg"
+    "msg/Location.msg"
     "msg/SemanticMap.msg"
     "msg/Segment.msg"
     "msg/SemanticRoute.msg"
     "srv/HandleMapFile.srv"
     "srv/AddDoor.srv"
+    "srv/AddLocation.srv"
     "srv/ComputeSemanticRoute.srv"
     DEPENDENCIES std_msgs geometry_msgs nav_msgs
 )

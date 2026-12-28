@@ -9,4 +9,9 @@
          base_class_type="rviz_common::Tool">
     <description>Draws a new semantic-map door on the map ground plane.</description>
   </class>
+  <class name="arips_semantic_map_rviz/AddLocationTool"
+         type="arips_semantic_map_rviz::AddLocationTool"
+         base_class_type="rviz_common::Tool">
+    <description>Adds a named location to the semantic map.</description>
+  </class>
 </library>

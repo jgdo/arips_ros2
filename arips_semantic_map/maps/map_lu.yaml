@@ -25,3 +25,14 @@ doors:
     x: 2.0035159587860107
     y: 1.9273960590362549
   open_angle_deg: -109.79891773840424
+locations:
+- names: [office, büro]
+  position:
+    x: -1.2138
+    y: 0.3505
+  yaw_deg: 102.7
+- names: [hallway, flur]
+  position:
+    x: -0.6567
+    y: 3.1619
+  yaw_deg: 13.26

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 import rclpy
-from arips_semantic_map_msgs.srv import AddDoor, HandleMapFile
+from arips_semantic_map_msgs.srv import AddDoor, AddLocation, HandleMapFile
 
 from arips_semantic_map.semantic_map import SemanticMap
 
@@ -55,6 +55,20 @@ def _handle_add_door(request, response, map_server: SemanticMap):
     return response
 
 
+def _handle_add_location(request, response, map_server: SemanticMap):
+    try:
+        map_server.add_location(request.location)
+    except Exception as error:
+        map_server.node.get_logger().error(f"Could not add semantic map location: {error}")
+        response.success = False
+        response.error_message = str(error)
+        return response
+
+    response.success = True
+    response.error_message = ""
+    return response
+
+
 def main():
     rclpy.init()
     node = rclpy.create_node('semantic_map_server')
@@ -76,6 +90,11 @@ def main():
         AddDoor,
         '~/add_door',
         lambda request, response: _handle_add_door(request, response, map_server),
+    )
+    node.create_service(
+        AddLocation,
+        '~/add_location',
+        lambda request, response: _handle_add_location(request, response, map_server),
     )
     if map_file:
         node.get_logger().info(f"Using map file: {map_file}")

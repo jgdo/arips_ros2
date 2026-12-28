@@ -1,10 +1,12 @@
 from pathlib import Path
 
 import arips_semantic_map_msgs.msg as smm
-from arips_semantic_map_msgs.srv import AddDoor, HandleMapFile
+import pytest
+from arips_semantic_map_msgs.srv import AddDoor, AddLocation, HandleMapFile
 from arips_semantic_map.semantic_map import SemanticMap
 from arips_semantic_map.semantic_map_server import (
     _handle_add_door,
+    _handle_add_location,
     _handle_load,
     _handle_save,
 )
@@ -119,3 +121,63 @@ def test_add_door_callback():
     assert response.success
     assert response.new_door_name == "door_7"
     assert server.added_door.open_angle_deg == 105.0
+
+
+def _location(*names):
+    return smm.Location(names=list(names), position=smm.Point2D(x=0.1234567890123, y=2.0),
+                        yaw_deg=102.7)
+
+
+def test_locations_yaml_round_trip(tmp_path):
+    source = _server_for_map(_map_with_door())
+    source.add_location(_location("office", " büro "))
+    source.add_location(_location("hallway"))
+    path = tmp_path / "map.yaml"
+    source.save(path)
+
+    loaded = _server_for_map(smm.SemanticMap())
+    loaded.load(path)
+
+    assert [list(loc.names) for loc in loaded.map.locations] == [["office", "büro"], ["hallway"]]
+    assert loaded.map.locations[0].position.x == 0.1234567890123
+    assert loaded.map.locations[0].yaw_deg == 102.7
+    assert len(loaded.map.doors) == 1
+
+
+def test_map_without_locations_loads(tmp_path):
+    path = tmp_path / "old.yaml"
+    path.write_text("header: {frame_id: map}\ndoors: []\n")
+    server = _server_for_map(smm.SemanticMap())
+    server.load(path)
+    assert list(server.map.locations) == []
+
+
+def test_shipped_map_loads():
+    server = _server_for_map(smm.SemanticMap())
+    server.load(Path(__file__).parents[1] / "maps" / "map_lu.yaml")
+    assert "büro" in server.map.locations[0].names
+
+
+@pytest.mark.parametrize("names", [[], [""], ["a", " "], ["a", "A"], ["BÜRO"], ["new", "Office"]])
+def test_unusable_location_names_are_rejected(names):
+    server = _server_for_map(smm.SemanticMap())
+    server.node = _Node()
+    server.add_location(_location("office", "büro"))
+
+    response = _handle_add_location(
+        AddLocation.Request(location=_location(*names)), AddLocation.Response(), server)
+
+    assert not response.success
+    assert response.error_message
+    assert len(server.map.locations) == 1
+
+
+def test_loading_duplicate_names_keeps_the_current_map(tmp_path):
+    server = _server_for_map(smm.SemanticMap())
+    server.add_location(_location("office"))
+    path = tmp_path / "bad.yaml"
+    entry = "- {names: [x], position: {x: 0.0, y: 0.0}, yaw_deg: 0.0}\n"
+    path.write_text("locations:\n" + entry * 2)
+    with pytest.raises(ValueError):
+        server.load(path)
+    assert server.map.locations[0].names[0] == "office"

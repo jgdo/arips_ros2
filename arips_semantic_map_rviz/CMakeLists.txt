@@ -13,12 +13,16 @@ find_package(pluginlib REQUIRED)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 find_package(rclcpp REQUIRED)
 find_package(rviz_common REQUIRED)
+find_package(rviz_default_plugins REQUIRED)
 find_package(rviz_rendering REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   include/arips_semantic_map_rviz/add_door_tool.hpp
+  include/arips_semantic_map_rviz/add_location_tool.hpp
   include/arips_semantic_map_rviz/semantic_map_panel.hpp
   src/add_door_tool.cpp
+  src/add_location_tool.cpp
+  src/map_file.cpp
   src/semantic_map_panel.cpp
 )
 
@@ -34,6 +38,7 @@ target_link_libraries(${PROJECT_NAME}
   pluginlib::pluginlib
   rclcpp::rclcpp
   rviz_common::rviz_common
+  rviz_default_plugins::rviz_default_plugins
   rviz_rendering::rviz_rendering
 )
 
@@ -55,5 +60,12 @@ install(
   FILES plugin_description.xml
   DESTINATION share/${PROJECT_NAME}
 )
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(yaml-cpp REQUIRED)
+  ament_add_gtest(test_map_file test/test_map_file.cpp)
+  target_link_libraries(test_map_file ${PROJECT_NAME} yaml-cpp::yaml-cpp)
+endif()
 
 ament_package()
