@@ -79,6 +79,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-rqt \
         ros-${ROS_DISTRO}-rqt-common-plugins \
         ros-${ROS_DISTRO}-rqt-robot-steering \
+        ros-${ROS_DISTRO}-tf-transformations \
         ros-${ROS_DISTRO}-joint-state-publisher-gui \
         x11-apps \
     && rm -rf /var/lib/apt/lists/*

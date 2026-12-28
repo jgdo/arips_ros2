@@ -1,0 +1,12 @@
+# RAI model configuration: the local llama-server of scripts/start_llm_server.sh through its
+# OpenAI compatible API.
+[vendor]
+simple_model = "openai"
+complex_model = "openai"
+embeddings_model = "openai"
+
+[openai]
+simple_model = "qwen3.5-9b"
+complex_model = "qwen3.5-9b"
+embeddings_model = ""
+base_url = "http://127.0.0.1:8091/v1"

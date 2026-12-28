@@ -401,3 +401,11 @@ intervals of `/csm_odom`. `a` is the heading offset in radians and `d` the
 forward position of the tracked point relative to the turning point. Compare
 lateral error with the planned curvature, not the commanded one, because the
 feedback itself steers against the error.
+
+## Semantic map files
+
+The semantic map server usually runs on the robot, so paths given to its
+`load_map` and `save_map` services are paths on the robot. The RViz panel
+therefore saves from the `/semantic_map` topic on its own computer. The
+generated C++ `to_block_style_yaml` uses the precision of the stream, by
+default 6 digits; set `max_digits10` before writing maps with it.

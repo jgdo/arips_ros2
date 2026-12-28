@@ -1,0 +1,74 @@
+diff --git a/pyproject.toml b/pyproject.toml
+index 020711c..4823496 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -5,7 +5,7 @@ description = "RAI is a framework for building general multi-agent systems, brin
+ readme = "README.md"
+ license = "Apache-2.0"
+ license-files = ["LICENSE", "NOTICE"]
+-requires-python = ">=3.12,<3.13"
++requires-python = ">=3.12,<3.15"
+ authors = [
+     { name = "Maciej Majek", email = "maciej.majek@robotec.ai" },
+     { name = "Bartlomiej Boczek", email = "bartlomiej.boczek@robotec.ai" },
+diff --git a/src/rai_core/pyproject.toml b/src/rai_core/pyproject.toml
+index e8cf2a4..0b3ff99 100644
+--- a/src/rai_core/pyproject.toml
++++ b/src/rai_core/pyproject.toml
+@@ -5,7 +5,7 @@ description = "Core functionality for RAI framework"
+ readme = "README.md"
+ license = "Apache-2.0"
+ license-files = ["LICENSE", "NOTICE"]
+-requires-python = ">=3.12,<3.13"
++requires-python = ">=3.12,<3.15"
+ authors = [
+     { name = "Maciej Majek", email = "maciej.majek@robotec.ai" },
+     { name = "Bartlomiej Boczek", email = "bartlomiej.boczek@robotec.ai" },
+@@ -39,6 +39,8 @@ dependencies = [
+     "pillow>=13.0.0,<14.0.0",
+     "langfuse>=4.0.0,<5.0.0",
+     "pydub>=0.25.1,<0.26.0",
++    # pydub needs audioop, which Python 3.13 removed from the standard library.
++    "audioop-lts>=0.2.1; python_version >= '3.13'",
+     "streamlit>=1.67,<2.0.0",
+     # numpy 2 only. Images are converted by rai.communication.ros2.image_bridge, not by
+     # the apt cv_bridge, whose compiled helper only works with numpy 1.x and segfaults
+diff --git a/src/rai_core/rai/communication/ros2/api/base.py b/src/rai_core/rai/communication/ros2/api/base.py
+index 7692f5c..8417b5f 100644
+--- a/src/rai_core/rai/communication/ros2/api/base.py
++++ b/src/rai_core/rai/communication/ros2/api/base.py
+@@ -33,7 +33,7 @@ from rclpy.qos import (
+     QoSProfile,
+     ReliabilityPolicy,
+ )
+-from rclpy.topic_endpoint_info import TopicEndpointInfo
++from rclpy.endpoint_info import TopicEndpointInfo
+ from rosidl_parser.definition import NamespacedType
+ from rosidl_runtime_py.import_message import import_message_from_namespaced_type
+ from rosidl_runtime_py.utilities import get_namespaced_type
+diff --git a/src/rai_core/rai/communication/ros2/api/topic.py b/src/rai_core/rai/communication/ros2/api/topic.py
+index cb55002..a0b5702 100644
+--- a/src/rai_core/rai/communication/ros2/api/topic.py
++++ b/src/rai_core/rai/communication/ros2/api/topic.py
+@@ -30,7 +30,7 @@ from rclpy.qos import (
+     QoSProfile,
+ )
+ from rclpy.subscription import Subscription
+-from rclpy.topic_endpoint_info import TopicEndpointInfo
++from rclpy.endpoint_info import TopicEndpointInfo
+ 
+ from rai.communication.ros2.api.base import (
+     BaseROS2API,
+diff --git a/tests/messages/test_transport.py b/tests/messages/test_transport.py
+index 41352b5..57c4347 100644
+--- a/tests/messages/test_transport.py
++++ b/tests/messages/test_transport.py
+@@ -32,7 +32,7 @@ from std_msgs.msg import String
+ def get_qos_profiles() -> List[str]:
+     ros_distro = os.environ.get("ROS_DISTRO")
+     match ros_distro:
+-        case "jazzy":
++        case "jazzy" | "lyrical":
+             return [
+                 QoSPresetProfiles.DEFAULT.name,
+                 QoSPresetProfiles.SYSTEM_DEFAULT.name,

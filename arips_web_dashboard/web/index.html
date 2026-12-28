@@ -208,6 +208,23 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
 #kinect-tilt-value { margin-bottom: 8px; font-size: 14px; font-weight: 600; }
 .kinect-slider-wrapper { height: 240px; display: flex; align-items: center; }
 #kinect-tilt-slider { transform: rotate(-90deg); width: 220px; }
+#chat { margin-top: 16px; padding-top: 12px; border-top: 1px solid #ccc; }
+#chat-status { color: #666; font-size: 13px; margin: 4px 0; overflow-wrap: anywhere; }
+#chat-log {
+  height: 200px; overflow-y: auto; border: 1px solid #ccc; border-radius: 4px;
+  padding: 6px; font-size: 13px; background: #fff;
+}
+#chat-log div { margin-bottom: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#chat-log .user { font-weight: 600; }
+#chat-log .error { color: #c00000; }
+#chat-form { display: flex; gap: 4px; margin: 6px 0; }
+#chat-input { flex: 1; min-width: 0; padding: 6px; font-size: 13px; }
+#chat-form button { padding: 6px 8px; }
+#chat-stop {
+  width: 100%; padding: 10px; font-weight: 700; color: #fff; background: #c00000;
+  border: 0; border-radius: 4px; cursor: pointer;
+}
+#chat-stop:disabled { background: #bbb; cursor: default; }
 </style>
 </head>
 <body>
@@ -243,6 +260,17 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
   <div id="sidebar">
     <h2>Components</h2>
     <ul id="components-list"><li>Loading...</li></ul>
+    <div id="chat">
+      <h2>Command</h2>
+      <div id="chat-status" role="status">Agent: offline</div>
+      <div id="chat-log" role="log" aria-label="Conversation with the robot"></div>
+      <form id="chat-form">
+        <input id="chat-input" type="text" autocomplete="off" disabled
+               placeholder="Drive to the office" aria-label="Command for the robot">
+        <button id="chat-send" type="submit" disabled>Send</button>
+      </form>
+      <button id="chat-stop" type="button" disabled>Stop driving</button>
+    </div>
   </div>
   <div id="main">
     <div id="main-inner">
@@ -732,6 +760,71 @@ body { font-family: sans-serif; display: flex; flex-direction: column; height: 1
     }
     return out;
   }
+
+  // ── Chat with the arips_rai agent ────────────────────────────
+  (function() {
+    var statusEl = document.getElementById('chat-status');
+    var logEl = document.getElementById('chat-log');
+    var inputEl = document.getElementById('chat-input');
+    var sendButton = document.getElementById('chat-send');
+    var stopButton = document.getElementById('chat-stop');
+    var lastStatusMs = 0;
+
+    function topic(name) {
+      return new ROSLIB.Topic({ ros: ros, name: name, messageType: 'std_msgs/msg/String' });
+    }
+    var userTextTopic = topic('/arips_rai/user_text');
+    var stopClient = new ROSLIB.Service({
+      ros: ros, name: '/arips_rai/stop', serviceType: 'std_srvs/srv/Trigger'
+    });
+
+    function addLine(text, className) {
+      var line = document.createElement('div');
+      line.className = className;
+      line.textContent = text;
+      logEl.appendChild(line);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function setStatus(status) {
+      statusEl.textContent = 'Agent: ' + status;
+      inputEl.disabled = sendButton.disabled = status !== 'ready';
+    }
+
+    // Subscribed as well, to show commands from other clients (e.g. speech)
+    userTextTopic.subscribe(function(msg) { addLine(msg.data, 'user'); });
+    topic('/arips_rai/reply').subscribe(function(msg) { addLine(msg.data, 'robot'); });
+    topic('/arips_rai/status').subscribe(function(msg) {
+      lastStatusMs = Date.now();
+      setStatus(msg.data);
+    });
+    // The agent repeats its status every second
+    setInterval(function() {
+      stopButton.disabled = !ros.isConnected;
+      if (Date.now() - lastStatusMs > 3500) {
+        setStatus('offline');
+      }
+    }, 500);
+
+    document.getElementById('chat-form').addEventListener('submit', function(e) {
+      e.preventDefault();
+      var text = inputEl.value.trim();
+      if (text) {
+        userTextTopic.publish(new ROSLIB.Message({ data: text }));
+        inputEl.value = '';
+      }
+    });
+
+    // Not tied to the status: the RAI chat page offers the stop service, but no status
+    stopButton.addEventListener('click', function() {
+      stopClient.callService(new ROSLIB.ServiceRequest({}), function(result) {
+        addLine(result.success ? 'Stop sent.' : 'Stop failed: ' + result.message,
+                result.success ? 'robot' : 'error');
+      }, function(err) {
+        addLine('Stop failed, the agent is not reachable: ' + err, 'error');
+      });
+    });
+  })();
 
   // ── Joystick / cmd_vel ───────────────────────────────────────
   var cmdVelPub = new ROSLIB.Topic({

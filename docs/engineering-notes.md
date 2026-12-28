@@ -10,3 +10,4 @@ usage; linked source and configuration are the authority for current defaults.
 - [Dashboard and transport](engineering/dashboard-and-transport.md) — JPEG passthrough and Zenoh point-cloud transport diagnostics.
 - [Motion stereo](engineering/motion-stereo.md) — Calibration, depth scale, and passive recording triggers.
 - [Object grasping](engineering/object-grasping.md) — Detection and correspondence services, model runtime, and shape grasps.
+- [Language agent](engineering/language-agent.md) — RAI on Lyrical, tool calls of the local model, and stopping.
