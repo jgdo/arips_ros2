@@ -95,6 +95,24 @@
   when the new approach costs more. The patch restores the last accepted
   queue entry for that endpoint before backtracing, including on timeout.
   Otherwise the final arc can belong to a different parent and cause a jump.
+  The [collision patch](../../patches/nav2-1.5.3-lattice-exact-collision.patch)
+  makes the lattice search check the exact footprint. Stock Smac moves the
+  footprint to a cell center, rounds the heading to 5 degrees and skips poses
+  within one cell diagonal, although a primitive can turn by 30 degrees
+  between two poses. `PreciseLattice` checks its result exactly, so in narrow
+  passages it rejected paths that the search considered free, with "Adjusted
+  lattice path intersects obstacle" and no second attempt. The patched search
+  interpolates every primitive to half a cell of footprint motion. It draws
+  the swept cells of each primitive only once per plan, which works because
+  all poses of a search share one offset within their cells. On a recorded
+  costmap with 400 requests, these rejections fell from 90 to 7 and mean
+  planning time rose from 0.12 to 0.24 s. The unit tests of the patched
+  package cover both checks. `test_smac_2d`, `test_smac_hybrid` and
+  `test_smac_lattice` crash with and without this patch.
+
+  Packages that derive from the planner, such as `arips_controller`, compile
+  its header templates. Rebuild them after changing Smac.
+
   Build and source the patched overlay on each machine that runs this Nav2
   configuration. From the workspace root with ROS 2 Lyrical sourced, prepare
   the overlay once on a workspace without a Smac source checkout:
@@ -105,7 +123,8 @@
   git -C "$nav2_checkout" archive HEAD nav2_smac_planner | tar -x -C src
   git -C "$nav2_checkout" show HEAD:LICENSE > src/nav2_smac_planner/LICENSE
   patch -d src -p1 < src/arips_ros2/patches/nav2-1.5.3-lattice-extra-cost.patch
-  colcon build --packages-select nav2_smac_planner arips_launch
+  patch -d src -p1 < src/arips_ros2/patches/nav2-1.5.3-lattice-exact-collision.patch
+  colcon build --packages-select nav2_smac_planner arips_launch arips_controller
   source install/setup.bash
   ```
 
@@ -174,6 +193,42 @@
   workspace. Build `spatio_temporal_voxel_layer` there and source that
   overlay before restarting Nav2; syncing alone does not update the plugin.
 
+### Kinect obstacles with the tracking controller
+
+[tracking.yaml](../../arips_controller/config/tracking.yaml) is separate from
+`nav2.yaml` and has its own STVL layers. STVL has no rate limit of its own. It
+keeps the newest cloud and marks it at the costmap update, so
+`update_frequency: 3.0` limits the global costmap to 3 clouds per second (and
+its lidar updates too). Do not set `expected_update_rate` on the cloud:
+the robot would stop whenever the Kinect is off.
+
+Keep `voxel_decay` of the local costmap well above `blocked_timeout` and
+`route_blocked_timeout` plus the planning retries of the behavior tree. The
+Kinect cannot see an obstacle directly in front of the stopped robot, so its
+marks are not refreshed. If they expire, the robot drives on into it.
+
+The `kinect`, `decay` and `load` parts of
+[check_tracking.py](../../arips_controller/scripts/check_tracking.py) cover
+this with a synthetic cloud. On a desktop, a cloud at 15 Hz raised the CPU
+load of the controller from 6 to 8 % of one core and of the planner from 3.3
+to 3.7 %. The load on the robot has not been measured.
+
+### Clearing outdated map obstacles
+
+[MapClearingObstacleLayer](../../arips_nav2_costmap_plugins/src/map_clearing_obstacle_layer.cpp)
+is Nav2's obstacle layer plus removal of static map obstacles the lidar sees
+through. It must follow the static layer directly. Layers after it, such as
+STVL and the semantic doors, cannot be cleared by it.
+
+Do not use the stock `combination_method: 0` instead. Without
+`track_unknown_space` it replaces the whole map with free space. With it, the
+[footprint check](../../arips_controller/src/collision.hpp) treats unknown map
+cells as obstacles. It also erases wall cells: in three robot recordings, 60
+to 65 % of the map obstacle cells in lidar reach, mostly wall edges shifted by
+one or two cells. With `keep_distance: 0.10`, 12 to 17 % were cleared at the
+end of these recordings. `keep_distance` should stay above the usual
+localization error, or walls get gaps.
+
 ## Diagnosing GeoSegment convergence
 
 For the [segment launch](../../arips_controller/launch/stage_segments.launch.py),
@@ -186,11 +241,24 @@ map-to-odom transform. Looking up the entire chain at the feedback stamp
 offline can therefore give a different pose. Feedback can also be absent
 on early returns, so record `/arips_controller/segment_diagnostics` too.
 
-Compare relative wheel and fused motion over matching progress intervals,
-then check map-frame corrections. For final turns, compare wrapped heading
-error to `FollowPath.segment_yaw_tolerance`. The [queue](../../arips_controller/src/segment_queue.hpp)
-uses that same limit for both retaining a shifted final approach and
-accepting arrival. Check drive idle and wheel twist in `retire()` separately.
+Compare relative wheel and fused motion over matching header-stamp
+intervals, then check map-frame corrections. In one hardware recording,
+a straight stretch measured 0.500 m in wheel odometry, 0.543 m in fused
+odometry and 0.555 m in scan matching. This difference alone can cross
+a centimetre-scale refit threshold several times during a long cruise.
+Independent distance measurements are needed to identify calibration
+error. The [bias regression](../../arips_controller/README.md#localization-jump-regression)
+exercises sustained disagreement without changing wheel calibration.
+
+To identify a commanded speed dip, compare successive linked `/gseg`
+commands with the queue time and `refit_reason` at publication. The dip
+can occur a full queue later at the wheels. An idle progress sample with
+multiple queued successors does not prove they ran. The server discards
+the outstanding fit and replans from measured pose and the last acknowledged
+cursor. For final turns, compare wrapped heading error at rest to
+`FollowPath.goal_yaw_tolerance`. The [tracker](../../arips_controller/src/fitted_tracker.hpp)
+can retain a shifted finish based on its predicted XY error and settle
+the heading afterwards.
 
 To distinguish driving through the goal from a rejected stop, align the
 pose samples inside both tolerances with the nearest diagnostics by receipt
@@ -198,7 +266,84 @@ time. Inspect `queue_remaining`, `executing_id` and wheel twist there.
 A nonempty queue prevents arrival even when both errors are small.
 Count actual brakes from the controller's command logs separately from
 cycles reporting `Stale costmap`. In [Server::blocked](../../arips_controller/src/segment_controller.cpp)
-a stale costmap with queued arcs triggers a brake, clears the queue and
-invalidates the fit. Multiple stale cycles can describe a single brake.
-When the map becomes current, check whether the next fit tries to recover
-the exact endpoint while already inside the final XY tolerance.
+a costmap still stale after the static-layer refresh triggers a brake for
+queued arcs, clears the queue and invalidates the fit.
+Multiple stale cycles can describe a single brake.
+After a brake near the goal, check for the `Final orientation` state and
+zero linear commands. See the [terminal regression](../../arips_controller/README.md#localization-jump-regression)
+for a rotating position offset that exercises this behavior.
+
+
+On Nav2 Lyrical, `StaticLayer::incomingMap` buffers each replacement full
+grid and sets the layer non-current until a costmap update consumes it.
+Periodic map publication can therefore trigger periodic stops even with
+healthy scan and TF streams. Include `/map` in the bag to check the timing.
+[SegmentCostmap](../../arips_controller/src/segment_controller.cpp) processes
+pending static maps under the costmap update loop mutex and rechecks
+freshness before motion. Use the [map refresh regression](../../arips_controller/README.md#map-refresh-regression)
+to check unchanged and obstructed grids.
+
+## Why navigation uses /cmd_vel instead of queued arcs
+
+The drive limits the speed at a join between two GeoSegments to about
+`0.008 / d` m/s, where `d` is the largest change in wheel speed relative to
+the faster wheel ([junction](../../../stage_ros2/src/arips_drive/geo_segment.h)).
+A small curvature step at cruise speed therefore causes a hard dip. In two
+hardware recordings this explained 49 of 66 dips, both inside a plan and at refits.
+Frequent steering corrections are incompatible with that limit. `/cmd_vel`
+only has the wheel acceleration ramp. An earlier recording showed about
+40 ms delay and 0.005 m/s RMS linear error.
+
+In four recordings, fused odometry measured 6 to 12% more distance than the
+encoders on straights, while rotation mostly agreed. Localization shifted the
+pose by 1 to 4 cm about once per second. The
+[tracking controller](../../arips_controller/README.md#path-tracking-on-cmd_vel)
+compensates for both. The distance ratio relies on the lidar scale and has
+not been confirmed with a tape measure.
+
+### Residual lateral error on the robot
+
+The [tracker](../../arips_controller/src/path_tracker.hpp) has no integral
+term, so a constant error in the measured direction of travel makes it settle
+beside the path. Stage shows almost no such error.
+
+With the static laser yaw at 3.14159, scan matching saw the robot move 1.0 to
+2.4 degrees to the left of its reported heading in six recordings, while the
+encoders reported none. The
+[laser transform](../../arips_launch/launch/lidar.launch.py) now uses 3.118.
+One recording was compared before (4 goals) and after (6 goals):
+
+| | 3.14159 | 3.118 |
+| --- | --- | --- |
+| Heading offset fitted to `/csm_odom` | +1.4 deg | +0.4 deg |
+| Typical lateral error per goal | 14 to 28 mm | 3 to 26 mm |
+| Mean error on planned straights | 17 mm left | 3 mm left |
+| Mean error on planned right / left curves | 22 mm left / 1 mm right | 10 mm left / 13 mm right |
+
+The constant offset is gone. What remains points to the outside of curves in
+both directions and is largest on tight ones (up to 47 mm).
+
+Part of it may come from the modelled distance between wheel axis and lidar.
+In these recordings the lidar was modelled directly above `base_link`, 116 mm
+behind `arips_wheel_center`. Turns on the spot in six recordings, to the left
+and to the right, put it 8 to 14 mm (mostly about 10 mm) farther back. The
+laser transform now places the lidar 10 mm behind `base_link`. The next
+recording confirmed this: the fitted forward offset went from -11 mm to
+0 +- 1 mm, and planned curves no longer showed an error to the outside.
+
+That recording replanned every second, which the behavior tree no longer does. Each plan starts at the robot and
+resets the lateral error, so its lateral errors are not comparable with
+recordings that plan once per goal. More than 2 s after a plan the median was
+10 mm (12 mm before), the 90th percentile 17 mm (28 mm before). Its fitted
+heading offset was +0.9 degrees at an unchanged yaw of 3.118, against +0.4
+before, so the fit varies by about half a degree between recordings.
+
+With periodic replanning, a localization shift shortly before the goal can produce a
+short plan with several pivots. One goal with 0.5 m left got 7 legs after
+`map` to `odom` had turned by 3 degrees in 2 s, and ended 27 mm off.
+
+To repeat the measurement, fit `lateral = a * forward + d * turn` over 0.4 s
+intervals of `/csm_odom`. `a` is the heading offset in radians and `d` the
+forward position of the tracked point relative to the turning point. Compare
+lateral error with the planned curvature, not the commanded one, because the
+feedback itself steers against the error.

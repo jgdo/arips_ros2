@@ -1,6 +1,107 @@
 # arips_controller
 
-## GeoSegment navigation on the robot
+## Path tracking on /cmd_vel
+
+The [tracking controller](src/tracking_controller.cpp) plans smooth geometry
+once per goal and steers along it with feedback at 25 Hz. It replaces the
+GeoSegment queue below for normal navigation. The queue remains available
+as a fallback. Run only one of the two launches at a time.
+
+On the robot, with map, localization, odometry fusion, lidar and the serial
+bridge running, and no other navigation stack or velocity publisher:
+
+```bash
+ros2 launch arips_controller tracking.launch.py use_sim_time:=false
+```
+
+In Stage, omit the argument and use `gui:=false rviz:=true` as needed.
+
+`behavior` selects the [behavior tree](../arips_stage/config). The default
+`navigate_to_pose_replanning` plans once per goal, and again only when an
+obstacle blocks the route, at most five times. If there is no way around, it
+tries for two more seconds, then the goal fails. `behavior:=navigate_to_pose` never
+plans again.
+
+### How it works
+
+- The [reference path](src/reference_path.hpp) ends at the requested pose.
+  Turns in place split it into legs. Speed is a function of position, so an
+  error in progress never moves the stopping point.
+- The [tracker](src/path_tracker.hpp) predicts the pose over the command
+  delay and corrects lateral and heading errors through the curvature.
+- A localization shift is hidden from the steering at first and fades in
+  with `correction_time`. It never triggers a new plan. Collision checks and
+  the arrival check use the measured pose.
+- At the goal the robot stops, then turns to the final heading. It does not
+  drive again to remove a position error. Beyond `goal_xy_tolerance` the
+  action fails and reports the distance. Goals closer than `min_travel` only
+  change the heading.
+- Linear commands are divided by `wheel_scale`, the ratio of fused to encoder
+  distance. The estimate uses straight stretches without slip. It starts at
+  the launch argument `initial_wheel_scale` (1.09 on the robot, 1.0 in Stage).
+- An obstacle on the predicted path lowers the speed so that the robot can
+  stop before it. A costmap that stays stale beyond `stale_grace_time`, or
+  missing odometry, ramps the robot down. Motion resumes by itself within
+  `blocked_timeout`, otherwise the action fails. An obstacle gives the error
+  `NO_VALID_CONTROL`, every other cause `PATIENCE_EXCEEDED`.
+- Five times per second the controller also checks the rest of the route, as
+  far as the local costmap reaches (about 1.2 m ahead). An obstacle that stays
+  on it for `route_blocked_timeout` (1 s) stops the robot and ends the action
+  with `NO_VALID_CONTROL`, so the new plan starts with room to go around.
+  `route_contact_distance` in the diagnostics shows the travel to it.
+- The robot stops `obstacle_margin` (10 cm) before contact. The planner
+  rejects an occupied start, and the global costmap is coarser and has more
+  padding than the local one.
+- Both costmaps also take obstacles from the
+  [Kinect filter](../arips_launch/launch/pcl_filter.launch.py), between 0.25
+  and 1.5 m high and up to 3 m away. They are forgotten 8 s after they were
+  last seen. Without the Kinect, navigation uses the lidar alone.
+- The lidar removes map obstacles it sees through, for example furniture that
+  has moved, unless it sees an obstacle within 10 cm. They return after 60 s
+  out of view. The Kinect never removes map obstacles.
+- Door edges from `/semantic_map` always stay obstacles, so this launch does
+  not drive through doorways, even with the door open. Without that topic
+  there are no door edges, and nothing warns about it.
+- Another publisher on `/cmd_vel` aborts the goal unless it is paused with
+  `/arips_controller/set_paused`. Single-arc stepping is not available.
+
+### Tuning
+
+Parameters are in [tracking.yaml](config/tracking.yaml) and are read again
+for every goal. `controller_frequency` and `initial_wheel_scale` need a restart.
+
+| `FollowPath.` parameter | Effect |
+| --- | --- |
+| `max_vel` | Cruise speed. Use 0.1 for a first run. |
+| `convergence_distance` | Travel over which an error decays. Increase it if the steering is nervous. |
+| `correction_time` | Increase it if localization shifts are visible in the motion. |
+| `smoothing_tolerance` | Largest distance between the smoothed and planned path. |
+| `control_latency` | Delay from command to wheel motion. Increase it if the robot weaves. |
+
+In RViz, compare `/arips_controller/reference_path` (Transient Local) with
+`/arips_controller/predicted_path`. For a dip, look at `limiter`,
+`planned_speed` and `obstacle_speed_cap` in
+`/arips_controller/tracking_diagnostics`
+([fields](../arips_controller_msgs/msg/TrackingDiagnostics.msg)).
+
+### Regression
+
+Start `tracking.launch.py gui:=false rviz:=false odom_drift:=false` on
+`ROS_DOMAIN_ID=42` afresh for each part, then run
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_tracking.py routes1
+```
+
+The parts are `routes1`, `routes2` (the five tuning routes), `shapes`,
+`jumps`, `controls`, `obstacle`, `map_clearing`, `early`, `kinect` and `decay` (a
+synthetic Kinect cloud) and `load` (CPU time with and without that cloud). To run several at once on the same
+domain, start each launch and check pair in its own network namespace
+(`unshare -rn`, bring up `lo`) with `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`.
+The [unit tests](test/test_path_tracker.cpp) add a base with a 10% wheel
+scale error, which Stage does not simulate.
+
+## GeoSegment navigation on the robot (fallback)
 
 With the robot's map, localization, odometry fusion, lidar and GeoSegment
 serial bridge already running, use the robot's ROS environment and domain.
@@ -99,12 +200,39 @@ ros2 param set /segment_controller FollowPath.enable_diagnostics true
 ros2 topic echo /arips_controller/segment_diagnostics
 ```
 
+The [SegmentDiagnostics](../arips_controller_msgs/msg/SegmentDiagnostics.msg)
+fields below help distinguish a map refresh from a stop.
+
+| Panel | Topic fields | Interpretation |
+| --- | --- | --- |
+| Static, obstacle and inflation layers | `static_layer_current`, `obstacle_layer_current`, `inflation_layer_current` | Each named plugin's current flag at tick start, before a possible refresh. An absent plugin also reads false. |
+| Forced refreshes | `costmap_refresh_count` | Cumulative controller calls to `updateMap()` since configuration. Regular costmap updates are excluded. |
+| Last refresh | `costmap_update_duration_ms` | Most recent forced call duration in steady-clock milliseconds, excluding the lock wait. Zero before the first call. |
+| Scan age | `last_scan_age` | Timer stamp minus latest received `/dscan` header stamp, in seconds. The panel shows a dash for the initial value of -1. |
+| Last brake | `brake_reason` | Reason for the most recent immediate brake, retained through recovery and idle until the next accepted goal. Empty before a brake. |
+
+A non-current static layer followed by an increased counter and continued
+tracking can be a normal full-map refresh. Scan age measures the controller's
+own subscription and cannot confirm the costmap processed that scan. Use
+`/gseg` or the command logs to count individual brakes with the same reason.
+The topic also retains the last `refit_reason`, `refit_xy_error` (m),
+`refit_yaw_error` (signed rad) and `predicted_goal_error` (m). These
+measure the corrected queue boundary against the old fit. The
+`approach_speed_limit` and `approach_rotation_limit` fields show the
+distance-based ceilings at the end of the executing arc. Both are zero
+when no arc is acknowledged. Other limits can lower the actual command.
+
+Rebuild and restart both publishers and subscribers after message changes.
+For older bags, deserialize diagnostics with the recorded message definition
+or use the action feedback, progress and command topics directly.
+
 ### Controller behavior
 
 [Stage parameters](config/stage_segments.yaml) select a dedicated
 [planner](src/precise_lattice.cpp) that distributes the lattice's grid
 rounding offsets over path length, preserves pivot locations and rechecks
-the padded footprint. It passes exact endpoints to the existing Stage
+the padded footprint. If the shifted path touches an obstacle, it applies the
+offsets over the first or the last 40 cm instead. It passes exact endpoints to the existing Stage
 behavior tree. The [server](src/segment_controller.cpp) implements the
 standard `FollowPath` action. The segment launch omits the velocity gate,
 docking, smoother and collision monitor.
@@ -120,16 +248,20 @@ place remains available when a moving approach fails. A continuous path
 can still require a stop for an inner wheel to change direction.
 
 The tight fit is also the fallback. For moving legs with multiple arcs and
-no requested pivot, the [smoothing pass](src/smooth_curve.hpp) averages
+no interior pivot, the [smoothing pass](src/smooth_curve.hpp) averages
 curvature over distance. It preserves the total turn and corrects the
 endpoint by adjusting travel and the intermediate headings. This spreads
-steering over the approach, including a final curve. The controller tries
+steering over the approach, including a final curve. When a repeated
+endpoint specifies a final heading that the tight fit already reaches
+with moving arcs, a second half-width smoothing pass eases the curvature
+transition before timing. A fit containing an in-place turn at such an
+endpoint keeps the original commands. The controller tries
 progressively shorter smoothing windows if the wider turn does not fit.
 It checks the serialized arcs against the original ordered path (up to
-100 mm, capped by `max_deviation`) and the local footprint check. A candidate
-must use fewer commands than the tight fit. The 10 mm recovery trigger still
-measures the difference from the expected queue endpoint, so deliberate
-rounding does not itself trigger a refit.
+100 mm, capped by `max_deviation`) and the local footprint check. The score
+counts commands and adds five periods for each wheel reversal or speed
+drop exceeding 0.07 m/s in one command. A moving refit blends from the last
+retained curvature over 20–60 cm where geometry permits.
 
 The [timing pass](src/fitted_tracker.hpp) limits linear, angular, centrifugal
 and wheel speeds, then propagates acceleration and braking limits in both
@@ -143,22 +275,77 @@ refit takes its entry speed from the last retained command, limited by
 the wheel junction and available braking distance. The velocity plugin
 retains pure pursuit.
 
+### Final approach and refits
+
+On the last driving leg, the segment server uses the remaining absolute
+centreline travel along the fit. Both precise and rounded paths include
+this slowdown in the timing pass, before commands enter the drive queue.
+With the [launch settings](config/stage_segments.yaml), the linear limit
+falls from 0.30 m/s at 35 cm to 0.05 m/s at 5 cm. The angular limit falls
+from 1.15 to 0.30 rad/s over the same distance. The final 5 cm retain
+these lower ceilings until braking to rest. A final pivot uses the lower
+angular limit. Each 100 ms command accounts for travel through the end
+of its period, so the measured slowdown can start slightly earlier.
+
+| Startup parameter under `FollowPath` | Meaning |
+| --- | --- |
+| `goal_slowdown_distance` | Start of the linear taper in metres. Must exceed `goal_crawl_distance`. |
+| `goal_crawl_distance` | Remaining travel in metres at the lower ceilings. |
+| `goal_approach_speed` | Positive crawl speed ceiling in m/s, bounded by `max_vel`. |
+| `goal_approach_rot_vel` | Positive final yaw rate ceiling in rad/s, bounded by `max_rot_vel`. |
+
 Preview and execution use independent cursors over the same fitted commands.
-A partial pause, braking or a pose discrepancy triggers a new fit from the
-projected queue endpoint. The 10 mm tight fitting corridor applies to the local reference.
-When localization shifts by more than this, the controller projects the
-corrected pose through committed motion to a feasible queue boundary.
-It blends the XY offset back to zero with a cubic fade over up to 45 cm
-for a 5 cm jump, shortening the blend at a leg boundary. Each correction
-uses the original active leg, so offsets cannot move the deviation limit.
+At refill, the controller compares the projected queue endpoint with the
+corresponding pose on the timed fit. It normally reuses the commands within
+`FollowPath.refit_xy_threshold` (60 mm) and `FollowPath.refit_yaw_threshold`
+(0.080 rad) if the transformed endpoint stays inside the goal position
+tolerance. Errors accumulate against that same fit. During the first half
+of the slowdown distance, it corrects earlier if both the position shift
+and predicted miss exceed 40% of the goal tolerance and a bend remains
+or the along-track error exceeds the same margin. A small sideways shift
+alone can therefore leave a straight finish intact. The 10 mm corridor still
+controls initial geometric fitting.
+
+The segment server logs its configured speed limits at startup. Changing
+motion limits requires reconfiguration. While active, it accepts live
+changes to queue time, lead time and diagnostics.
+
+When the corrected pose makes a reused fit unsafe, the controller tries a
+fresh fit before declaring blockage. The queued footprint is checked on
+every control cycle regardless of the thresholds. For larger errors the
+controller normally corrects at the next refill. It can replace queued
+motion early when position error exceeds the smaller of the goal tolerance
+and maximum deviation. Each new fit blends the XY offset back to zero,
+shortening the blend at a leg boundary. The original active leg remains
+the reference for the maximum deviation check.
 
 The segment server accepts up to `FollowPath.max_deviation` (0.15 m)
 from the active path. Larger deviations cause a brake and action failure.
-`FollowPath.goal_xy_tolerance` (0.065 m) applies only after the final
-command retires and the robot stops with the required heading. If a shift
-during the last 6.5 cm still projects inside tolerance, the controller
-keeps the queued approach. The tighter segment tolerance still guides
-fitting. Both new parameters are set at startup.
+The segment server accepts arrival at rest with an empty queue, a completed
+fit, XY error within `FollowPath.goal_xy_tolerance` (80 mm) and heading
+error within `FollowPath.goal_yaw_tolerance` (3°). The internal
+`segment_yaw_tolerance` remains 0.004 rad. These are startup settings.
+
+Near the end of the last leg, a localization change can otherwise cause
+the fitter to turn, drive a few millimetres and turn again on each refill.
+On a fresh path `FollowPath.orientation_entry_distance` (30 mm, capped
+by the XY tolerance) controls entry into heading correction. During the
+last goal-tolerance length of an active approach, the controller can retain
+the timed finish if the predicted endpoint stays within the XY tolerance.
+During an active short recovery where exact arrival would require large
+opposing turns, the tracker can substitute a checked tangent-connected
+biarc ending within 40% of the position tolerance at the requested heading.
+On nearly straight finishes it can use a single checked arc within that margin.
+If the queue would overshoot but a feasible earlier stopping point is
+already within tolerance, the controller requests a stop at that boundary.
+At rest, the [tracker](src/fitted_tracker.hpp) checks the measured distance
+and ordered progress before entering **Final orientation**. It commands
+only a collision-checked shortest-angle pivot and checks the result at
+rest. Once in this mode it accepts position changes up to the XY tolerance,
+even across a brake. Beyond that radius the next stopped fit resumes
+position correction. Resuming a scheduled pause during translation still
+executes the interrupted drive, even for a cut near the goal. A new goal
+starts with a fresh tracker.
 
 Candidate footprint checks cover the first metre around the predicted
 start. The controller checks the upcoming collision horizon on refill.
@@ -167,6 +354,12 @@ The controller pairs odometry and progress with identical timestamps.
 It checks the remaining queued footprint every 40 ms with the latest local
 costmap. Set the **scan source's** max_obstacle_height as well as the layer's.
 The source defaults to zero on Lyrical, below Stage's 1 mm laser height.
+On Lyrical a full map replacement marks the static layer non-current until
+its next update, even for an identical grid. If only static layers are
+pending, the controller tries to process the update before checking the
+queued footprint. It waits up to 5 ms to acquire the costmap updater lock.
+This bounds lock contention, not the processing time of the grid. A still
+non-current costmap, stale observation layer or stale filter blocks motion.
 A predicted collision sends an immediate brake request and planning resumes
 from rest when clear. Persistent blockage fails the action after 3 seconds.
 The scan, costmap and communication delays still limit stopping distance.
@@ -255,9 +448,27 @@ distinguish commanded braking from running out of commands.
 
 The separate arrival test drives straight into a 0.5 m radius quarter
 circle. Check for over 0.20 m/s through the join, less than 5 degrees of
-turning below 0.05 m/s and a settled goal within tolerance. The low-speed
-measure includes both pivots and turns while crawling. The tighter
+turning below 0.04 m/s and a settled goal within tolerance. The test
+integrates measured travel backwards from the stop and checks the slowdown
+and final crawl separately. The tighter
 precision checks in `check_navigation.py` remain in effect on its routes.
+
+### Map refresh regression
+
+Use a fresh isolated headless Stage launch on domain 42 with odometry drift
+off. This test republishes the Stage map, injects a temporary occupied strip,
+restores the original grid and shuts down navigation.
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_map_refresh.py
+```
+
+The first drive checks for brake commands and speed dips during periodic
+full map replacements on a path with a repeated final position. The second
+drive verifies a new obstacle in the queued path still stops the robot and
+that clearing it allows the action to complete. The test also checks the
+layer flags, scan age, forced refresh count and duration, and verifies that
+a brake reason survives recovery and resets on the next goal.
 
 ### Localization jump regression
 
@@ -277,6 +488,41 @@ intervals of 0.5 to 3 seconds of simulation time. The seed reproduces
 the requested sequence, while actual application times depend on scheduling.
 The test removes injected translations when checking physical motion and
 keeps them in the map-frame trajectory and endpoint measurements.
+
+Run the cruise regression on a fresh isolated launch to check that ten
+alternating 25 mm localization shifts leave a straight cruise continuous.
+It checks command links, a minimum 0.27 m/s in the middle and the final pose.
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_jumps.py --cruise
+```
+
+On a fresh launch, simulate map-frame progress running ahead of the wheels
+with fifteen successive 10 mm shifts. The straight cruise must stay above
+0.27 m/s with no steering corrections and finish inside goal tolerance.
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_jumps.py --bias
+```
+
+Run the following on a fresh Stage launch to brake the simulated drive
+directly during cruise. The server must detect unexpected idle feedback,
+discard outstanding commands and restart from the measured position.
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_jumps.py --idle
+```
+
+For a terminal regression, use another fresh isolated launch and run
+
+```bash
+python3 src/arips_ros2/arips_controller/scripts/check_jumps.py --terminal
+```
+
+This applies a synthetic 14 mm position offset that rotates with heading
+during a 90° arrival. It bounds accumulated turning and checks the settled
+pose. A separate short goal with a 15 mm residual must issue only pivots
+toward the requested heading. Both tests run in Stage.
 
 For manual runs, shut down Nav2 while Stage still publishes the clock,
 then stop the launch. Otherwise costmap deactivation can wait for simulated

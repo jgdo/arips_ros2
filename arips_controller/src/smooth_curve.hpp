@@ -40,7 +40,7 @@ inline Curve smooth(const Curve & input, double length, double radius)
 // Restore the exact endpoint after smoothing or time sampling. Scaling
 // travel moves the endpoint along the chord. A smooth heading offset
 // with zero endpoints moves it sideways without changing the final yaw.
-inline bool align(Curve & curve, Pose goal)
+inline bool align(Curve & curve, Pose goal, bool preserve_entry = false)
 {
   const double chord2 = goal.x * goal.x + goal.y * goal.y;
   if (chord2 < .0001) {return false;}
@@ -48,11 +48,15 @@ inline bool align(Curve & curve, Pose goal)
     Pose p{};
     double dx = 0, dy = 0, length = 0;
     for (auto part : curve) {length += part.travel;}
+    // With a moving parent, keep the heading correction flat at entry.
+    auto weightAt = [preserve_entry](double t) {
+        return preserve_entry ? 6.75 * t * t * (1 - t) : 4 * t * (1 - t);
+      };
     double s = 0;
     for (auto part : curve) {
       auto q = part.at(p);
       const double t = (s + .5 * part.travel) / length;
-      const double weight = 4 * t * (1 - t);
+      const double weight = weightAt(t);
       dx -= weight * (q.y - p.y);
       dy += weight * (q.x - p.x);
       p = q;
@@ -69,7 +73,7 @@ inline bool align(Curve & curve, Pose goal)
     for (auto & part : curve) {
       s += part.travel;
       const double t = s / length;
-      const double offset = yaw * 4 * t * (1 - t);
+      const double offset = yaw * weightAt(t);
       part.turn += offset - previous;
       part.travel *= scale;
       previous = offset;

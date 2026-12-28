@@ -82,6 +82,17 @@ public:
     auto segment_interval = make_field(segments, 0, 4, "Cycle interval");
     auto segment_total = make_field(segments, 1, 4, "Controller");
     auto preview = make_field(segments, 2, 4, "Preview");
+    auto scan_age = make_field(segments, 3, 4, "Scan age");
+    auto static_layer = make_field(segments, 4, 0, "Static layer");
+    auto obstacle_layer = make_field(segments, 4, 2, "Obstacle layer");
+    auto inflation_layer = make_field(segments, 4, 4, "Inflation layer");
+    auto refresh_count = make_field(segments, 5, 0, "Forced refreshes");
+    auto update_time = make_field(segments, 5, 2, "Last refresh");
+    segments->addWidget(new QLabel("Last brake"), 6, 0);
+    auto brake = new QLabel("—");
+    brake->setTextFormat(Qt::PlainText);
+    brake->setWordWrap(true);
+    segments->addWidget(brake, 6, 1, 1, 5);
     segment_freshness->setText("Waiting");
 
     // Only the GUI thread touches widgets. Keep the last cycle visible after a stop.
@@ -103,6 +114,17 @@ public:
           segment->cycle_interval_ms > 0 ? ms(segment->cycle_interval_ms) : "—");
         segment_total->setText(ms(segment->controller_duration_ms));
         preview->setText(ms(segment->preview_duration_ms));
+        scan_age->setText(segment->last_scan_age == -1. ? "—" :
+          QString::number(segment->last_scan_age, 'f', 3) + " s");
+        auto layer_status = [](bool current) {return current ? "Current" : "Not current";};
+        static_layer->setText(layer_status(segment->static_layer_current));
+        obstacle_layer->setText(layer_status(segment->obstacle_layer_current));
+        inflation_layer->setText(layer_status(segment->inflation_layer_current));
+        refresh_count->setText(QString::number(segment->costmap_refresh_count));
+        update_time->setText(segment->costmap_refresh_count ?
+          ms(segment->costmap_update_duration_ms) : "—");
+        brake->setText(segment->brake_reason.empty() ? "—" :
+          QString::fromStdString(segment->brake_reason));
         const bool executing = segment->executing_id >= 0;
         arc->setText(executing ? QString::number(segment->executing_id) : "—");
         progress->setText(executing ?

@@ -4,6 +4,8 @@ from math import atan2, cos, dist, hypot, pi, remainder, sin
 from random import Random
 
 from action_msgs.msg import GoalStatus
+from arips_base_msgs.msg import GeoSegment
+from arips_controller_msgs.msg import SegmentDiagnostics
 from geometry_msgs.msg import Vector3, Vector3Stamped
 import rclpy
 from tf2_msgs.msg import TFMessage
@@ -139,7 +141,130 @@ class JumpCheck(Check):
             assert count == (2 if mode == 'alternate' else 1)
         return count
 
+    def terminal(self):
+        """A rotating localization offset must not turn a final pivot into a loop."""
+        x, y, h = self.current()
+        end = (x + .4, y, h)
+        goal = (*end[:2], h + pi / 2)
+        future = self.send([(x, y, h), end, goal])
+        self.wait(lambda: future.done() or dist(self.current()[:2], end[:2]) < .02)
+        assert not future.done()
+        begin = max(self.truth)
+        due = begin
+        dx = dy = 0.
+        while not future.done() and max(self.truth) - begin < 8e9:
+            rclpy.spin_once(self.node, timeout_sec=.03)
+            if max(self.truth) >= due and not future.done():
+                yaw = self.current()[2] + .8
+                u, v = -.014 * cos(yaw), -.014 * sin(yaw)
+                self.jump.publish(Vector3(x=u - dx, y=v - dy))
+                dx, dy = u, v
+                due = max(self.truth) + 100000000
+        if not future.done():
+            self.result(self.handle.cancel_goal_async())
+            raise AssertionError('terminal correction did not converge')
+        assert future.result().status == GoalStatus.STATUS_SUCCEEDED
+        self.settle(.3)
+        headings = [pose(m.pose.pose)[2] for t, m in sorted(self.truth.items()) if t >= begin]
+        turn = sum(abs(remainder(b - a, 2*pi)) for a, b in zip(headings, headings[1:]))
+        mm, deg = error(self.current(), goal)
+        print(f'terminal turn {turn*180/pi:.2f} deg, goal {mm:.2f} mm {deg:.3f} deg')
+        assert turn < .6*pi and mm <= 65 and deg <= .020*180/pi
+        assert self.progress[max(self.progress)].id < 0
+
+        # A fresh short residual with a heading error should only rotate.
+        x, y, h = self.current()
+        offset = len(self.sent)
+        target = (x + .015, y, h - .6)
+        result = self.result(self.send([(x, y, h), target]))
+        assert result.status == GoalStatus.STATUS_SUCCEEDED
+        self.settle(.3)
+        commands = self.sent[offset:]
+        assert commands and all(m.linear == 0 and m.rot < 0 for m in commands)
+        mm, deg = error(self.current(), target)
+        print(f'heading-only correction, goal {mm:.2f} mm {deg:.3f} deg')
+        assert mm <= 65 and deg <= .020*180/pi
+
+    def cruise(self):
+        """Small corrections in open space should leave the cruise profile intact."""
+        start = self.current()
+        x, y, h = start
+        goal = (x + 1.4, y, h)
+        begin = max(self.truth)
+        offset = len(self.sent)
+        future = self.send([start, goal])
+        self.wait(lambda: self.current()[0] > x + .2 or future.done())
+        for _ in range(5):
+            for sign in (1, -1):
+                assert not future.done()
+                self.shift(sign * .015, sign * .020)
+                self.settle(.15)
+        assert self.result(future).status == GoalStatus.STATUS_SUCCEEDED
+        self.settle(.3)
+        commands = self.sent[offset:]
+        assert commands and all(m.id >= 0 for m in commands)
+        assert all(b.after_id == a.id for a, b in zip(commands, commands[1:]))
+        cruise = [hypot(m.twist.twist.linear.x, m.twist.twist.linear.y)
+                  for t, m in self.truth.items() if t >= begin and
+                  x + .2 < m.pose.pose.position.x < goal[0] - .40]
+        mm, deg = error(self.current(), goal)
+        print(f'10 shifts, minimum cruise speed {min(cruise):.3f} m/s, '
+              f'goal {mm:.2f} mm {deg:.3f} deg')
+        assert min(cruise) > .27 and mm <= 5 and deg <= .5
+
+    def idle(self):
+        """Simulate a drive losing a queued batch in the middle of cruise."""
+        stop = self.node.create_publisher(GeoSegment, '/stage/gseg_raw', 10)
+        diagnostics = []
+        self.node.create_subscription(SegmentDiagnostics, 'arips_controller/segment_diagnostics',
+                                      diagnostics.append, 100)
+        self.wait(lambda: diagnostics and stop.get_subscription_count() == 1)
+        x, y, h = self.current()
+        goal = (x + 1.4, y, h)
+        future = self.send([(x, y, h), goal])
+        self.wait(lambda: self.current()[0] > x + .30 and diagnostics[-1].queued_arcs >= 9)
+        stop.publish(GeoSegment())
+        self.wait(lambda: any(d.refit_reason == 'unexpected drive idle' for d in diagnostics))
+        assert self.result(future, 15.).status == GoalStatus.STATUS_SUCCEEDED
+        self.settle(.3)
+        assert not any(d.brake_reason for d in diagnostics if d.state == 'Tracking')
+        assert len([m for m in self.sent if m.after_id < 0]) == 2
+        mm, deg = error(self.current(), goal)
+        print(f'unexpected idle recovered, goal {mm:.2f} mm {deg:.3f} deg')
+        assert mm <= 5 and deg <= .5
+
+    def bias(self):
+        """Map-frame progress runs about 10% ahead of wheel travel."""
+        x, y, h = self.current()
+        goal = (x + 1.8, y, h)
+        begin = max(self.truth)
+        offset = len(self.sent)
+        future = self.send([(x, y, h), goal])
+        for i in range(1, 16):
+            self.wait(lambda: future.done() or self.current()[0] >= x + .11 * i - .01)
+            assert not future.done()
+            self.shift(.01, 0.)
+        assert self.result(future, 15.).status == GoalStatus.STATUS_SUCCEEDED
+        self.settle(.3)
+        commands = self.sent[offset:]
+        assert all(m.id >= 0 and abs(m.rot) < .001 for m in commands)
+        cruise = [hypot(m.twist.twist.linear.x, m.twist.twist.linear.y)
+                  for t, m in self.truth.items() if t >= begin and
+                  x + .2 < m.pose.pose.position.x < goal[0] - .45]
+        mm, deg = error(self.current(), goal)
+        print(f'15 shifts, minimum cruise speed {min(cruise):.3f} m/s, '
+              f'goal {mm:.2f} mm {deg:.3f} deg')
+        assert min(cruise) > .27 and mm <= 80 and deg <= 3.
+
     def run_jumps(self, args):
+        if args.idle:
+            return self.idle()
+        if args.bias:
+            return self.bias()
+        if args.cruise:
+            return self.cruise()
+        if args.terminal:
+            return self.terminal()
         print(f'seed={args.seed}', flush=True)
         if not args.random_only:
             path = bend(self.current())
@@ -164,6 +289,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seed', type=int, default=42)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--cruise', action='store_true', help='small shifts during cruise')
+    modes.add_argument('--idle', action='store_true', help='unexpected Stage drive idle')
+    modes.add_argument('--bias', action='store_true', help='sustained forward localization drift')
+    modes.add_argument('--terminal', action='store_true', help='rotating offset and final yaw')
     modes.add_argument('--smoke', action='store_true', help='one 5 cm shift on a bend')
     modes.add_argument('--random-only', action='store_true', help='only the seeded random trial')
     args = parser.parse_args()

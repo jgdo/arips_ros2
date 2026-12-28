@@ -1,0 +1,617 @@
+--- a/nav2_smac_planner/include/nav2_smac_planner/collision_checker.hpp
++++ b/nav2_smac_planner/include/nav2_smac_planner/collision_checker.hpp
+@@ -13,11 +13,15 @@
+ // limitations under the License. Reserved.
+ 
+ #include <memory>
++#include <unordered_map>
++#include <utility>
+ #include <vector>
+ 
++#include "nav2_costmap_2d/footprint.hpp"
+ #include "nav2_costmap_2d/footprint_collision_checker.hpp"
+ #include "nav2_costmap_2d/costmap_2d_ros.hpp"
+ #include "nav2_smac_planner/constants.hpp"
++#include "nav2_smac_planner/types.hpp"
+ #include "rclcpp_lifecycle/lifecycle_node.hpp"
+ 
+ #ifndef NAV2_SMAC_PLANNER__COLLISION_CHECKER_HPP_
+@@ -83,6 +87,21 @@
+     const bool & traverse_unknown);
+ 
+   /**
++   * @brief Check the filled footprint at the exact pose, without rounding the
++   * position to a cell or the heading to a precomputed bin
++   * @param x Continuous X cell coordinate (cell i covers [i, i + 1))
++   * @param y Continuous Y cell coordinate
++   * @param yaw Heading in radians
++   * @param traverse_unknown Whether or not to traverse in unknown space
++   * @return boolean if in collision or not.
++   */
++  bool inCollisionExact(
++    const double & x,
++    const double & y,
++    const double & yaw,
++    const bool & traverse_unknown);
++
++  /**
+    * @brief Check if in collision with costmap and footprint at pose
+    * @param i Index to search collision status of
+    * @param traverse_unknown Whether or not to traverse in unknown space
+@@ -108,6 +127,26 @@
+   }
+ 
+   /**
++   * @brief Check the exact footprint along a whole motion primitive. Samples are
++   * so close that no footprint point moves more than about half a cell.
++   * Cells swept by a primitive are kept until setFootprint is called.
++   * @param primitive Motion to check, must stay alive until setFootprint is called
++   * @param end_x Continuous X cell coordinate of the end pose
++   * @param end_y Continuous Y cell coordinate of the end pose
++   * @param start_yaw Heading at the start of the primitive in radians
++   * @param backwards Whether the robot drives the primitive in reverse
++   * @param traverse_unknown Whether or not to traverse in unknown space
++   * @return boolean if in collision or not. getCost() is the highest center cost.
++   */
++  bool inCollisionExact(
++    const MotionPrimitive & primitive,
++    const double & end_x,
++    const double & end_y,
++    const double & start_yaw,
++    const bool & backwards,
++    const bool & traverse_unknown);
++
++  /**
+    * @brief Get costmap ros object for inflation layer params
+    * @return Costmap ros
+    */
+@@ -126,6 +165,32 @@
+   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros_;
+   std::vector<nav2_costmap_2d::Footprint> oriented_footprints_;
+   nav2_costmap_2d::Footprint unoriented_footprint_;
++  // Cells relative to the cell of the end pose
++  using CellOffsets = std::vector<std::pair<int, int>>;
++  struct SweptCells
++  {
++    CellOffsets centers, footprint;
++  };
++
++  /**
++   * @brief Check footprint cells already known to be on the map
++   */
++  bool isBlocked(const unsigned char & cost, const bool & traverse_unknown) const
++  {
++    return cost == nav2_costmap_2d::LETHAL_OBSTACLE ||
++           (cost == nav2_costmap_2d::NO_INFORMATION && !traverse_unknown);
++  }
++
++  /**
++   * @brief Find all cells that a primitive sweeps
++   */
++  SweptCells sweep(
++    const MotionPrimitive & primitive, const double & start_yaw, const bool & backwards) const;
++
++  // All poses of one search share the same offset within their cells
++  double cell_offset_x_{0.0}, cell_offset_y_{0.0};
++  std::unordered_map<const MotionPrimitive *, SweptCells> swept_forward_, swept_backward_;
++  double footprint_reach_{0.0};
+   float center_cost_;
+   bool footprint_is_radius_{false};
+   std::vector<float> angles_;
+--- a/nav2_smac_planner/include/nav2_smac_planner/smac_planner_lattice_impl.hpp
++++ b/nav2_smac_planner/include/nav2_smac_planner/smac_planner_lattice_impl.hpp
+@@ -201,7 +201,7 @@
+   _collision_checker.setFootprint(
+     costmap_ros->getRobotFootprint(),
+     costmap_ros->getUseRadius(),
+-    findCircumscribedCost(costmap_ros));
++    findCircumscribedCost(costmap_ros, 1.5));  // Covers cell rounding
+ 
+   // Initialize A* template
+   _a_star = std::make_unique<AStarAlgorithm<NodeT>>(_motion_model, _search_info);
+@@ -337,7 +337,7 @@
+   _collision_checker.setFootprint(
+     _costmap_ros->getRobotFootprint(),
+     _costmap_ros->getUseRadius(),
+-    findCircumscribedCost(_costmap_ros));
++    findCircumscribedCost(_costmap_ros, 1.5));  // Covers cell rounding
+   _a_star->setCollisionChecker(&_collision_checker);
+ 
+   // Set starting point, in A* bin search coordinates
+--- a/nav2_smac_planner/include/nav2_smac_planner/utils.hpp
++++ b/nav2_smac_planner/include/nav2_smac_planner/utils.hpp
+@@ -74,10 +74,12 @@
+ * @brief Find the min cost of the inflation decay function for which the robot MAY be
+ * in collision in any orientation
+ * @param costmap Costmap2DROS to get minimum inscribed cost (e.g. 128 in inflation layer documentation)
++* @param margin_cells Extra distance in cells, for footprints that are not centered on a cell
+ * @return double circumscribed cost, any higher than this and need to do full footprint collision checking
+ * since some element of the robot could be in collision
+ */
+-inline double findCircumscribedCost(std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap)
++inline double findCircumscribedCost(
++  std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap, double margin_cells = 0.0)
+ {
+   double result = -1.0;
+   std::vector<std::shared_ptr<nav2_costmap_2d::Layer>>::iterator layer;
+@@ -85,8 +87,9 @@
+   // check if the costmap has an inflation layer
+   const auto inflation_layer = nav2_costmap_2d::InflationLayerInterface::getInflationLayer(costmap);
+   if (inflation_layer != nullptr) {
+-    double circum_radius = costmap->getLayeredCostmap()->getCircumscribedRadius();
+     double resolution = costmap->getCostmap()->getResolution();
++    double circum_radius = costmap->getLayeredCostmap()->getCircumscribedRadius() +
++      margin_cells * resolution;
+     double inflation_radius = inflation_layer->getInflationRadius();
+     if (inflation_radius < circum_radius) {
+       RCLCPP_ERROR(
+--- a/nav2_smac_planner/src/collision_checker.cpp
++++ b/nav2_smac_planner/src/collision_checker.cpp
+@@ -12,6 +12,9 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License. Reserved.
+ 
++#include <algorithm>
++#include <cmath>
++
+ #include "nav2_smac_planner/collision_checker.hpp"
+ 
+ namespace nav2_smac_planner
+@@ -55,6 +58,8 @@
+ {
+   possible_collision_cost_ = static_cast<float>(possible_collision_cost);
+   footprint_is_radius_ = radius;
++  swept_forward_.clear();
++  swept_backward_.clear();
+ 
+   // Use radius, no caching or inflation field required
+   if (radius) {
+@@ -99,6 +104,10 @@
+   }
+ 
+   unoriented_footprint_ = footprint;
++  footprint_reach_ = 0.0;
++  for (const auto & point : footprint) {
++    footprint_reach_ = std::max(footprint_reach_, std::hypot(point.x, point.y));
++  }
+ }
+ 
+ bool GridCollisionChecker::inCollision(
+@@ -169,6 +178,176 @@
+   }
+ }
+ 
++bool GridCollisionChecker::inCollisionExact(
++  const double & x,
++  const double & y,
++  const double & yaw,
++  const bool & traverse_unknown)
++{
++  if (!(x >= 0.0 && y >= 0.0 &&
++    x < costmap_->getSizeInCellsX() && y < costmap_->getSizeInCellsY()))
++  {
++    center_cost_ = OCCUPIED_COST;
++    return true;
++  }
++
++  center_cost_ = static_cast<float>(costmap_->getCost(
++      static_cast<unsigned int>(x), static_cast<unsigned int>(y)));
++  if (center_cost_ == UNKNOWN_COST || footprint_is_radius_) {
++    return center_cost_ == UNKNOWN_COST ? !traverse_unknown : center_cost_ >= INSCRIBED_COST;
++  }
++  if (center_cost_ == OCCUPIED_COST) {
++    return true;
++  }
++  if (center_cost_ < possible_collision_cost_ && possible_collision_cost_ > 0.0f) {
++    return false;
++  }
++
++  // An inscribed cost belongs to the cell center. Only the footprint decides.
++  const double wx = costmap_->getOriginX() + x * costmap_->getResolution();
++  const double wy = costmap_->getOriginY() + y * costmap_->getResolution();
++  nav2_costmap_2d::Footprint footprint;
++  std::vector<nav2_costmap_2d::MapLocation> cells;
++  nav2_costmap_2d::transformFootprint(wx, wy, yaw, unoriented_footprint_, footprint);
++  if (!costmap_->getMapRegionOccupiedByPolygon(footprint, cells) || cells.empty()) {
++    return true;
++  }
++  return std::any_of(
++    cells.begin(), cells.end(), [&](const auto & cell) {
++      return isBlocked(cell.cost, traverse_unknown);
++    });
++}
++
++GridCollisionChecker::SweptCells GridCollisionChecker::sweep(
++  const MotionPrimitive & primitive, const double & start_yaw, const bool & backwards) const
++{
++  // Draw on an empty map that is large enough, with the end pose in its middle
++  const double resolution = costmap_->getResolution();
++  const double reach = footprint_reach_ / resolution;
++  const MotionPose & end = primitive.poses.back();
++  double radius = std::hypot(end._x, end._y);
++  for (const auto & pose : primitive.poses) {
++    radius = std::max<double>(radius, std::hypot(pose._x - end._x, pose._y - end._y));
++  }
++  const int middle = static_cast<int>(std::ceil(radius / resolution + reach)) + 3;
++  nav2_costmap_2d::Costmap2D canvas(2 * middle + 1, 2 * middle + 1, resolution, 0.0, 0.0);
++
++  SweptCells swept;
++  nav2_costmap_2d::Footprint footprint;
++  std::vector<nav2_costmap_2d::MapLocation> cells;
++  const auto add = [&](const double x, const double y, const double yaw) {
++      swept.centers.emplace_back(
++        static_cast<int>(std::floor(x)) - middle, static_cast<int>(std::floor(y)) - middle);
++      if (footprint_is_radius_) {
++        return;
++      }
++      cells.clear();
++      nav2_costmap_2d::transformFootprint(
++        x * resolution, y * resolution, yaw, unoriented_footprint_, footprint);
++      canvas.getMapRegionOccupiedByPolygon(footprint, cells);
++      for (const auto & cell : cells) {
++        if (canvas.getCost(cell.x, cell.y) == 0) {
++          canvas.setCost(cell.x, cell.y, 1);
++          swept.footprint.emplace_back(
++            static_cast<int>(cell.x) - middle, static_cast<int>(cell.y) - middle);
++        }
++      }
++    };
++
++  const double flip = backwards ? M_PI : 0.0;
++  const double start_x = middle + cell_offset_x_ - end._x / resolution;
++  const double start_y = middle + cell_offset_y_ - end._y / resolution;
++  double x = start_x, y = start_y, yaw = start_yaw;
++  add(x, y, yaw + flip);
++  for (const auto & next : primitive.poses) {
++    const double dx = start_x + next._x / resolution - x;
++    const double dy = start_y + next._y / resolution - y;
++    const double dyaw = std::remainder(next._theta - yaw, 2.0 * M_PI);
++    const double travel = std::hypot(dx, dy) + reach * std::abs(dyaw);
++    const int steps = static_cast<int>(std::ceil(2.0 * travel - 1e-3));
++    for (int i = 1; i <= steps; ++i) {
++      const double t = static_cast<double>(i) / steps;
++      add(x + t * dx, y + t * dy, yaw + t * dyaw + flip);
++    }
++    x += dx;
++    y += dy;
++    yaw += dyaw;
++  }
++  std::sort(swept.centers.begin(), swept.centers.end());
++  swept.centers.erase(
++    std::unique(swept.centers.begin(), swept.centers.end()), swept.centers.end());
++  return swept;
++}
++
++bool GridCollisionChecker::inCollisionExact(
++  const MotionPrimitive & primitive,
++  const double & end_x,
++  const double & end_y,
++  const double & start_yaw,
++  const bool & backwards,
++  const bool & traverse_unknown)
++{
++  double cell_x = std::round(end_x - cell_offset_x_);
++  double cell_y = std::round(end_y - cell_offset_y_);
++  if (std::abs(end_x - cell_offset_x_ - cell_x) > 1e-3 ||
++    std::abs(end_y - cell_offset_y_ - cell_y) > 1e-3)
++  {
++    cell_x = std::floor(end_x);
++    cell_y = std::floor(end_y);
++    cell_offset_x_ = end_x - cell_x;
++    cell_offset_y_ = end_y - cell_y;
++    swept_forward_.clear();
++    swept_backward_.clear();
++  }
++  auto & cache = backwards ? swept_backward_ : swept_forward_;
++  auto found = cache.find(&primitive);
++  if (found == cache.end()) {
++    found = cache.emplace(&primitive, sweep(primitive, start_yaw, backwards)).first;
++  }
++  const SweptCells & swept = found->second;
++
++  // Returns false outside the map
++  const int size_x = static_cast<int>(costmap_->getSizeInCellsX());
++  const int size_y = static_cast<int>(costmap_->getSizeInCellsY());
++  const unsigned char * costs = costmap_->getCharMap();
++  const int base_x = static_cast<int>(cell_x), base_y = static_cast<int>(cell_y);
++  const auto lookup = [&](const std::pair<int, int> & offset, unsigned char & cost) {
++      const int x = base_x + offset.first, y = base_y + offset.second;
++      if (x < 0 || y < 0 || x >= size_x || y >= size_y) {
++        return false;
++      }
++      cost = costs[y * size_x + x];
++      return true;
++    };
++
++  unsigned char cost = 0, highest = 0;
++  bool unknown = false;
++  for (const auto & offset : swept.centers) {
++    if (!lookup(offset, cost)) {
++      center_cost_ = OCCUPIED_COST;
++      return true;
++    }
++    highest = std::max(highest, cost);
++    unknown |= cost == nav2_costmap_2d::NO_INFORMATION;
++    if (isBlocked(cost, traverse_unknown) ||
++      (footprint_is_radius_ && cost == nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE))
++    {
++      center_cost_ = static_cast<float>(cost);
++      return true;
++    }
++  }
++  center_cost_ = static_cast<float>(highest);
++  if (footprint_is_radius_ ||
++    (!unknown && center_cost_ < possible_collision_cost_ && possible_collision_cost_ > 0.0f))
++  {
++    return false;
++  }
++  return std::any_of(
++    swept.footprint.begin(), swept.footprint.end(), [&](const auto & offset) {
++      return !lookup(offset, cost) || isBlocked(cost, traverse_unknown);
++    });
++}
++
+ bool GridCollisionChecker::inCollision(
+   const unsigned int & i,
+   const bool & traverse_unknown)
+--- a/nav2_smac_planner/src/node_lattice.cpp
++++ b/nav2_smac_planner/src/node_lattice.cpp
+@@ -230,69 +230,16 @@
+     return _is_node_valid;
+   }
+ 
+-  // Check primitive end pose
+-  // Convert grid quantization of primitives to radians, then collision checker quantization
+-  const double bin_size = 2.0 * M_PI / collision_checker->getPrecomputedAngles().size();
+-  const double angle = std::fmod(
+-    _ctx->motion_table.getAngleFromBin(this->pose.theta),
+-    2.0 * M_PI) / bin_size;
+-  if (collision_checker->inCollision(
+-      this->pose.x, this->pose.y, angle /*bin in collision checker*/, traverse_unknown))
+-  {
+-    _is_node_valid = false;
+-    _cell_cost = collision_checker->getCost();
+-    return false;
+-  }
+-
+-  // Set the cost of a node to the highest cost across the primitive
+-  float max_cell_cost = collision_checker->getCost();
+-
+-  // If valid motion primitives are set, check intermediary poses > 1 cell apart
+-  if (motion_primitive) {
+-    const float & grid_resolution = _ctx->motion_table.lattice_metadata.grid_resolution;
+-    const float & resolution_diag_sq = 2.0 * grid_resolution * grid_resolution;
+-    MotionPose last_pose(1e9, 1e9, 1e9, TurnDirection::UNKNOWN);
+-    MotionPose pose_dist(0.0, 0.0, 0.0, TurnDirection::UNKNOWN);
+-
+-    // Back out the initial node starting point to move motion primitive relative to
+-    MotionPose initial_pose, prim_pose;
+-    initial_pose._x = this->pose.x - (motion_primitive->poses.back()._x / grid_resolution);
+-    initial_pose._y = this->pose.y - (motion_primitive->poses.back()._y / grid_resolution);
+-    initial_pose._theta = _ctx->motion_table.getAngleFromBin(motion_primitive->start_angle);
+-
+-    for (auto it = motion_primitive->poses.begin(); it != motion_primitive->poses.end(); ++it) {
+-      // poses are in metric coordinates from (0, 0), not grid space yet
+-      pose_dist = *it - last_pose;
+-      // Avoid square roots by (hypot(x, y) > res) == (x*x+y*y > diag*diag)
+-      if (pose_dist._x * pose_dist._x + pose_dist._y * pose_dist._y > resolution_diag_sq) {
+-        last_pose = *it;
+-        // Convert primitive pose into grid space if it should be checked
+-        prim_pose._x = initial_pose._x + (it->_x / grid_resolution);
+-        prim_pose._y = initial_pose._y + (it->_y / grid_resolution);
+-        // If reversing, invert the angle because the robot is backing into the primitive
+-        // not driving forward with it
+-        if (is_backwards) {
+-          prim_pose._theta = std::fmod(it->_theta + M_PI, 2.0 * M_PI);
+-        } else {
+-          prim_pose._theta = std::fmod(it->_theta, 2.0 * M_PI);
+-        }
+-        if (collision_checker->inCollision(
+-            prim_pose._x,
+-            prim_pose._y,
+-            prim_pose._theta / bin_size /*bin in collision checker*/,
+-            traverse_unknown))
+-        {
+-          _is_node_valid = false;
+-          _cell_cost = std::max(max_cell_cost, collision_checker->getCost());
+-          return false;
+-        }
+-        max_cell_cost = std::max(max_cell_cost, collision_checker->getCost());
+-      }
+-    }
+-  }
+-
+-  _cell_cost = max_cell_cost;
+-  _is_node_valid = true;
++  // Check the whole motion with the exact footprint, or only this pose without a motion.
++  // The cost of a node is the highest center cost across the primitive.
++  auto & table = _ctx->motion_table;
++  _is_node_valid = motion_primitive ?
++    !collision_checker->inCollisionExact(
++    *motion_primitive, this->pose.x, this->pose.y,
++    table.getAngleFromBin(motion_primitive->start_angle), is_backwards, traverse_unknown) :
++    !collision_checker->inCollisionExact(
++    this->pose.x, this->pose.y, table.getAngleFromBin(this->pose.theta), traverse_unknown);
++  _cell_cost = collision_checker->getCost();
+   return _is_node_valid;
+ }
+ 
+--- a/nav2_smac_planner/test/test_a_star.cpp
++++ b/nav2_smac_planner/test/test_a_star.cpp
+@@ -409,7 +409,7 @@
+   EXPECT_TRUE(a_star.createPath(path, num_it, tolerance, dummy_cancel_checker));
+ 
+   // check path is the right size and collision free
+-  EXPECT_EQ(num_it, 22);
++  EXPECT_EQ(num_it, 38);
+   EXPECT_GT(path.size(), 45u);
+   for (unsigned int i = 0; i != path.size(); i++) {
+     EXPECT_EQ(costmapA->getCost(path[i].x, path[i].y), 0);
+--- a/nav2_smac_planner/test/test_collision_checker.cpp
++++ b/nav2_smac_planner/test/test_collision_checker.cpp
+@@ -16,6 +16,7 @@
+ #include <string>
+ #include <vector>
+ #include <memory>
++#include <random>
+ 
+ #include "gtest/gtest.h"
+ #include "nav2_smac_planner/collision_checker.hpp"
+@@ -163,6 +164,131 @@
+   delete costmap_;
+ }
+ 
++TEST(collision_footprint, test_exact_pose)
++{
++  auto node = std::make_shared<nav2::LifecycleNode>("testExact");
++  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
++  costmap_ros->on_configure(rclcpp_lifecycle::State());
++  auto costmap = costmap_ros->getCostmap();
++  *costmap = nav2_costmap_2d::Costmap2D(100, 100, 0.05, -1.0, 2.0, 100);
++
++  // 0.44 m long and 0.2 m wide
++  nav2_costmap_2d::Footprint footprint(4);
++  footprint[0].x = footprint[1].x = 0.22;
++  footprint[2].x = footprint[3].x = -0.22;
++  footprint[1].y = footprint[2].y = 0.1;
++  footprint[0].y = footprint[3].y = -0.1;
++  nav2_smac_planner::GridCollisionChecker checker(costmap_ros, 72, node);
++  checker.setFootprint(footprint, false, 0.0);
++
++  // The front is 4.4 cells ahead. The position within the cell decides.
++  costmap->setCost(55, 50, nav2_costmap_2d::LETHAL_OBSTACLE);
++  EXPECT_FALSE(checker.inCollisionExact(50.1, 50.5, 0.0, false));
++  EXPECT_TRUE(checker.inCollisionExact(50.9, 50.5, 0.0, false));
++  EXPECT_FALSE(checker.inCollision(50.9, 50.5, 0.0, false));  // Uses the cell center
++  EXPECT_FALSE(checker.inCollisionExact(50.9, 50.5, M_PI / 2, false));
++
++  // Obstacles inside the outline count
++  costmap->setCost(55, 50, 100);
++  costmap->setCost(52, 50, nav2_costmap_2d::LETHAL_OBSTACLE);
++  EXPECT_TRUE(checker.inCollisionExact(50.5, 50.5, 0.0, false));
++
++  // Unknown space
++  costmap->setCost(52, 50, nav2_costmap_2d::NO_INFORMATION);
++  EXPECT_TRUE(checker.inCollisionExact(50.5, 50.5, 0.0, false));
++  EXPECT_FALSE(checker.inCollisionExact(50.5, 50.5, 0.0, true));
++  costmap->setCost(52, 49, nav2_costmap_2d::LETHAL_OBSTACLE);
++  EXPECT_TRUE(checker.inCollisionExact(50.5, 50.5, 0.0, true));
++
++  // Outside the map
++  EXPECT_TRUE(checker.inCollisionExact(100.0, 50.5, 0.0, true));
++  EXPECT_TRUE(checker.inCollisionExact(-0.1, 50.5, 0.0, true));
++  EXPECT_TRUE(checker.inCollisionExact(2.0, 50.5, 0.0, true));
++  EXPECT_FALSE(checker.inCollisionExact(20.5, 20.5, 0.0, false));
++  EXPECT_NEAR(checker.getCost(), 100.0, 0.001);
++}
++
++// A whole motion must give the same answer as checking each of its samples.
++TEST(collision_footprint, test_motion_matches_single_poses)
++{
++  auto node = std::make_shared<nav2::LifecycleNode>("testMotion");
++  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
++  costmap_ros->on_configure(rclcpp_lifecycle::State());
++  auto costmap = costmap_ros->getCostmap();
++  *costmap = nav2_costmap_2d::Costmap2D(80, 80, 0.05, -1.0, 2.0);
++
++  nav2_costmap_2d::Footprint footprint(4);
++  footprint[0].x = footprint[1].x = 0.13;
++  footprint[2].x = footprint[3].x = -0.36;
++  footprint[1].y = footprint[2].y = 0.12;
++  footprint[0].y = footprint[3].y = -0.12;
++  const double reach = std::hypot(0.36, 0.12) / 0.05;
++
++  std::mt19937 random(3);
++  std::uniform_real_distribution<double> unit(0.0, 1.0);
++  int hits = 0, misses = 0;
++  for (int trial = 0; trial < 3000; ++trial) {
++    const bool radius = trial % 4 == 3, backwards = trial % 2;
++    for (int k = 0; k < 6400; ++k) {
++      costmap->getCharMap()[k] = static_cast<unsigned char>(200 * unit(random));
++    }
++    for (int k = 0; k < 25; ++k) {
++      costmap->getCharMap()[static_cast<int>(6400 * unit(random))] =
++        nav2_costmap_2d::LETHAL_OBSTACLE;
++    }
++    nav2_smac_planner::GridCollisionChecker checker(costmap_ros, 72, node);
++    checker.setFootprint(footprint, radius, 0.0);
++
++    // An arc, a turn in place or a straight line, sampled coarsely
++    nav2_smac_planner::MotionPrimitive motion;
++    const double yaw = 2 * M_PI * unit(random), turn = trial % 3 ? 2 * unit(random) - 1 : 0.0;
++    const double length = trial % 5 ? 0.4 * unit(random) : 0.0;
++    double px = 0.0, py = 0.0;
++    for (int k = 0; k <= 5; ++k) {
++      const double heading = yaw + turn * k / 5;
++      motion.poses.emplace_back(px, py, heading, nav2_smac_planner::TurnDirection::LEFT);
++      px += length / 5 * std::cos(heading);
++      py += length / 5 * std::sin(heading);
++    }
++    const auto & end = motion.poses.back();
++
++    // Positions of one search differ by whole cells
++    const double fx = unit(random), fy = unit(random);
++    for (int k = 0; k < 4; ++k) {
++      const double end_x = fx + std::floor(80 * unit(random));
++      const double end_y = fy + std::floor(80 * unit(random));
++      const double flip = backwards ? M_PI : 0.0;
++      double x = end_x - end._x / 0.05, y = end_y - end._y / 0.05, heading = yaw;
++      const double x0 = x, y0 = y;
++      bool expected = checker.inCollisionExact(x, y, heading + flip, false);
++      float cost = checker.getCost();
++      for (const auto & next : motion.poses) {
++        const double dx = x0 + next._x / 0.05 - x, dy = y0 + next._y / 0.05 - y;
++        const double dyaw = std::remainder(next._theta - heading, 2 * M_PI);
++        const double travel = std::hypot(dx, dy) + (radius ? 0.0 : reach) * std::abs(dyaw);
++        const int n = static_cast<int>(std::ceil(2 * travel - 1e-3));
++        for (int j = 1; j <= n; ++j) {
++          const double t = static_cast<double>(j) / n;
++          expected |= checker.inCollisionExact(
++            x + t * dx, y + t * dy, heading + t * dyaw + flip, false);
++          cost = std::max(cost, checker.getCost());
++        }
++        x += dx;
++        y += dy;
++        heading += dyaw;
++      }
++      const bool actual =
++        checker.inCollisionExact(motion, end_x, end_y, yaw, backwards, false);
++      EXPECT_EQ(actual, expected) << "trial " << trial;
++      if (!actual) {EXPECT_EQ(checker.getCost(), cost) << "trial " << trial;}
++      ++(actual ? hits : misses);
++    }
++  }
++  // Both outcomes are common
++  EXPECT_GT(hits, 1000);
++  EXPECT_GT(misses, 1000);
++}
++
+ TEST(collision_footprint, test_point_and_line_cost)
+ {
+   auto node = std::make_shared<nav2::LifecycleNode>("testE");
+--- a/nav2_smac_planner/test/test_nodelattice.cpp
++++ b/nav2_smac_planner/test/test_nodelattice.cpp
+@@ -444,6 +444,23 @@
+     EXPECT_EQ(node.isNodeValid(true, checker.get(), motion_primitives[i], true), true);
+   }
+ 
++  // The whole motion counts, also between two poses of a primitive. Mark one
++  // cell that a turn in place sweeps, but neither its start nor its end covers.
++  nav2_smac_planner::MotionPrimitive turn;
++  turn.start_angle = 0;
++  turn.end_angle = 4;
++  turn.poses.emplace_back(0.0, 0.0, 0.0, nav2_smac_planner::TurnDirection::LEFT);
++  turn.poses.emplace_back(0.0, 0.0, M_PI / 2, nav2_smac_planner::TurnDirection::LEFT);
++  node.pose.x = 20.5;
++  node.pose.y = 20.5;
++  node.pose.theta = 4;
++  EXPECT_TRUE(node.isNodeValid(true, checker.get(), &turn, false));
++  costmapi->setCost(25, 26, nav2_costmap_2d::LETHAL_OBSTACLE);
++  EXPECT_FALSE(checker->inCollisionExact(20.5, 20.5, 0.0, true));
++  EXPECT_FALSE(checker->inCollisionExact(20.5, 20.5, M_PI / 2, true));
++  EXPECT_FALSE(node.isNodeValid(true, checker.get(), &turn, false));
++  EXPECT_EQ(node.pose.x, 20.5f);
++
+   delete costmap;
+ }
+ 

@@ -37,6 +37,8 @@ def check_arrival(check):
     xy, yaw = error(check.current(), path[-1])
     trace = []
     slow_turn = 0.
+    speeds = []
+    remaining = 0.
     previous = begin
     min_speed = float('inf')
     for t, m in sorted(check.truth.items()):
@@ -48,12 +50,25 @@ def check_arrival(check):
         speed = hypot(v.x, v.y)
         if x + .4 < p[0] < x + .95:
             min_speed = min(speed, min_speed)
-        if speed < .05:
+        # Count pivots and near-stops separately from the requested 5 cm/s crawl.
+        speeds.append((speed, (t - previous) * 1e-9))
+        if speed < .04:
             slow_turn += abs(m.twist.twist.angular.z) * (t - previous) * 1e-9
         previous = t
+    crawl = []
+    for speed, dt in reversed(speeds):
+        # Integrate actual travel back from the stop, including the final bend.
+        if remaining <= .05:
+            crawl.append(speed)
+        if remaining <= .35:
+            cap = .05 + .25 * max(0., remaining - .05) / .30
+            assert speed <= cap + .005, (remaining, speed, cap)
+        remaining += speed * dt
+    assert .045 < max(crawl) <= .051
     deviation = max(path_errors(path, trace, .001))
     print(f'90 degree arrival, min bend speed {min_speed:.3f} m/s, '
-          f'peak deviation {deviation:.2f} mm, low-speed turn {degrees(slow_turn):.2f} deg, '
+          f'crawl peak {max(crawl):.4f} m/s, peak deviation {deviation:.2f} mm, '
+          f'low-speed turn {degrees(slow_turn):.2f} deg, '
           f'goal {xy:.2f} mm {yaw:.3f} deg')
     assert .20 < min_speed < float('inf')
     assert deviation <= 100 and degrees(slow_turn) < 5

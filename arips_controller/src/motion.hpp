@@ -22,7 +22,10 @@ struct Limits
   double lookahead = 0.3, xy = 0.015, yaw = 0.05;
   double deceleration = 0.5, min_speed = 0.05;
   double goal_crawl_distance = 0.03, segment_end_crawl_distance = 0.03;
-  double max_deviation = .15, goal_xy = .065;
+  double max_deviation = .15, goal_xy = .080;
+  double slowdown_distance = .35, approach_speed = .05, approach_rotation = .30;
+  double refit_xy = .060, refit_yaw = .080;
+  double orientation_entry = .030, goal_yaw = std::numbers::pi / 60;
   const char * speed_source = "max_vel";
 };
 

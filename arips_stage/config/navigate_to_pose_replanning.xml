@@ -1,0 +1,39 @@
+<!--
+  Plans once per goal. Plans again only when the controller gives up because
+  an obstacle blocks the path (FollowPath error 106, NO_VALID_CONTROL). Every
+  other failure, including a failed plan, ends the goal. Default behavior of
+  arips_controller/tracking.launch.py.
+-->
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode name="ReplanWhenBlocked" number_of_retries="5">
+      <Sequence name="PlanAndFollowPath">
+        <!-- The error code of an earlier FollowPath must not hide a failed plan. -->
+        <Script code="following := false"/>
+        <ComputePathToPose goal="{goal}" path="{path}" planner_id="SmacPlannerLattice"
+                           error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
+        <Script code="following := true"/>
+        <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"
+                    tracking_feedback="{tracking_feedback}"
+                    error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}"/>
+      </Sequence>
+      <Sequence name="PathWasBlocked">
+        <ScriptCondition code="following"/>
+        <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="106"/>
+        <!-- Give an obstacle without a way around it two seconds to move. The
+             next plan above decides. -->
+        <ForceSuccess>
+          <RetryUntilSuccessful num_attempts="2">
+            <Fallback>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="SmacPlannerLattice"/>
+              <Sequence>
+                <Sleep msec="1000"/>
+                <AlwaysFailure/>
+              </Sequence>
+            </Fallback>
+          </RetryUntilSuccessful>
+        </ForceSuccess>
+      </Sequence>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

@@ -1,5 +1,6 @@
 #include "arc_preview.hpp"
 #include "collision.hpp"
+#include "control_costmap.hpp"
 #include "parameters.hpp"
 #include "segment_queue.hpp"
 
@@ -7,11 +8,11 @@
 #include <arips_base_msgs/msg/geo_segment_progress.hpp>
 #include <arips_controller_msgs/msg/segment_diagnostics.hpp>
 #include <chrono>
-#include <nav2_costmap_2d/costmap_2d_ros.hpp>
 #include <nav2_ros_common/node_thread.hpp>
 #include <nav2_msgs/action/follow_path.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/u_int32.hpp>
 #include <std_srvs/srv/set_bool.hpp>
@@ -25,15 +26,14 @@ using Goal = rclcpp_action::ServerGoalHandle<Action>;
 using Result = Action::Result;
 using Command = arips_base_msgs::msg::GeoSegment;
 using Progress = arips_base_msgs::msg::GeoSegmentProgress;
+using Scan = sensor_msgs::msg::LaserScan;
 using Odom = nav_msgs::msg::Odometry;
 using Twist = geometry_msgs::msg::TwistStamped;
 using State = std_msgs::msg::Bool;
 using Steps = std_msgs::msg::UInt32;
 using Pause = std_srvs::srv::SetBool;
 using Return = nav2::CallbackReturn;
-using Map = nav2_costmap_2d::Costmap2DROS;
 using SegmentDiagnostics = arips_controller_msgs::msg::SegmentDiagnostics;
-using Steady = std::chrono::steady_clock;
 
 class Server : public nav2::LifecycleNode
 {
@@ -45,11 +45,20 @@ class Server : public nav2::LifecycleNode
   size_t displayed_ = 0;
   Settings config_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr timing_callback_;
-  std::shared_ptr<Map> map_;
+  std::shared_ptr<SegmentCostmap> map_;
   std::unique_ptr<nav2::NodeThread> thread_;
   nav2::Publisher<Command>::SharedPtr commands_;
   nav2::Publisher<SegmentDiagnostics>::SharedPtr diagnostics_;
   nav2::Publisher<State>::SharedPtr state_;
+  SegmentCostmap::RefreshStats refresh_stats_;
+  std::string brake_reason_;
+  struct Refit
+  {
+    std::string reason;
+    double xy = 0, yaw = 0, goal = 0;
+  } refit_;
+  nav2::Subscription<Scan>::SharedPtr scan_sub_;
+  std::optional<rclcpp::Time> last_scan_;
   nav2::Subscription<Odom>::SharedPtr odom_sub_;
   nav2::Subscription<Progress>::SharedPtr progress_sub_;
   nav2::Subscription<Twist>::SharedPtr twist_sub_;
@@ -76,9 +85,16 @@ public:
   Server() : LifecycleNode("segment_controller")
   {
     timing_callback_ = add_on_set_parameters_callback(
-      [](const std::vector<rclcpp::Parameter> & changes) {
+      [this](const std::vector<rclcpp::Parameter> & changes) {
         rcl_interfaces::msg::SetParametersResult result;
         for (const auto & param : changes) {
+          if (active_ && param.get_name().starts_with("FollowPath.") &&
+            param.get_name() != "FollowPath.enable_diagnostics" &&
+            param.get_name() != "FollowPath.queue_time" && param.get_name() != "FollowPath.lead_time")
+          {
+            result.reason = "Segment motion limits are read at configuration time";
+            return result;
+          }
           if (param.get_name() == "FollowPath.queue_time") {
             constexpr double max_queue_time = SegmentQueue::capacity * arc_time;
             const double value = param.as_double();
@@ -116,18 +132,48 @@ public:
     use_fused_pose_ = declare_or_get_parameter("use_fused_pose", false);
     config_ = params.snapshot();
     auto & limits = config_.limits;
+    limits.slowdown_distance = declare_or_get_parameter(
+      "FollowPath.goal_slowdown_distance", limits.slowdown_distance);
+    limits.approach_speed = declare_or_get_parameter(
+      "FollowPath.goal_approach_speed", limits.approach_speed);
+    limits.approach_rotation = declare_or_get_parameter(
+      "FollowPath.goal_approach_rot_vel", limits.approach_rotation);
+    if (!std::isfinite(limits.slowdown_distance) ||
+      limits.slowdown_distance <= limits.goal_crawl_distance ||
+      !std::isfinite(limits.approach_speed) || limits.approach_speed <= 0 ||
+      !std::isfinite(limits.approach_rotation) || limits.approach_rotation <= 0)
+    {
+      RCLCPP_ERROR(get_logger(), "Expected finite positive approach limits and slowdown distance "
+        "greater than goal_crawl_distance");
+      return Return::FAILURE;
+    }
+    RCLCPP_INFO(get_logger(), "GeoSegment cruise %.3f m/s, approach at %.3f m, "
+      "last %.3f m at up to %.3f m/s and %.3f rad/s",
+      limits.speed, limits.slowdown_distance, limits.goal_crawl_distance,
+      std::min(limits.speed, limits.approach_speed),
+      std::min(limits.rotation, limits.approach_rotation));
     limits.goal_xy = declare_or_get_parameter("FollowPath.goal_xy_tolerance", limits.goal_xy);
+    limits.orientation_entry = declare_or_get_parameter(
+      "FollowPath.orientation_entry_distance", limits.orientation_entry);
+    limits.goal_yaw = declare_or_get_parameter("FollowPath.goal_yaw_tolerance", limits.goal_yaw);
+    limits.refit_xy = declare_or_get_parameter("FollowPath.refit_xy_threshold", limits.refit_xy);
+    limits.refit_yaw = declare_or_get_parameter("FollowPath.refit_yaw_threshold", limits.refit_yaw);
     limits.max_deviation = declare_or_get_parameter("FollowPath.max_deviation", limits.max_deviation);
     if (!std::isfinite(limits.goal_xy) || limits.goal_xy <= 0 ||
+      !std::isfinite(limits.orientation_entry) || limits.orientation_entry <= 0 ||
+      !std::isfinite(limits.goal_yaw) || limits.goal_yaw <= 0 ||
+      !std::isfinite(limits.refit_xy) || limits.refit_xy <= 0 ||
+      !std::isfinite(limits.refit_yaw) || limits.refit_yaw <= 0 ||
       !std::isfinite(limits.max_deviation) || limits.max_deviation <= 0)
     {
-      RCLCPP_ERROR(get_logger(), "Goal tolerance and max deviation must be finite and positive");
+      RCLCPP_ERROR(get_logger(),
+        "Goal tolerances, refit thresholds, orientation entry and max deviation must be finite and positive");
       return Return::FAILURE;
     }
     // Keep the child lifecycle node alive across cleanup/reconfigure, like
     // Nav2's planner server. Cleanup releases the layers, not the node.
     if (!map_) {
-      map_ = std::make_shared<Map>(
+      map_ = std::make_shared<SegmentCostmap>(
         "local_costmap", get_namespace(), get_parameter("use_sim_time").as_bool());
     }
     map_->configure();
@@ -145,6 +191,12 @@ public:
     diagnostics_ = create_publisher<SegmentDiagnostics>(
       "arips_controller/segment_diagnostics", rclcpp::QoS(1));
     state_ = create_publisher<State>("arips_controller/paused", rclcpp::QoS(1).transient_local());
+    refresh_stats_ = {};
+    brake_reason_.clear();
+    last_scan_.reset();
+    scan_sub_ = create_subscription<Scan>("/dscan", [this](Scan::ConstSharedPtr msg) {
+      last_scan_.emplace(msg->header.stamp);
+    }, rclcpp::SensorDataQoS().keep_last(1));
     odom_sub_ = create_subscription<Odom>("odom", [this](Odom::ConstSharedPtr msg) {
       latest_ = msg;
       synchronize();
@@ -228,6 +280,7 @@ public:
     step_sub_.reset();
     twist_sub_.reset();
     progress_sub_.reset();
+    scan_sub_.reset();
     odom_sub_.reset();
     state_.reset();
     path_sub_.reset();
@@ -309,6 +362,8 @@ private:
       if (goal_->is_canceling()) {goal_->canceled(old);} else {goal_->abort(old);}
     }
     goal_ = goal;
+    brake_reason_.clear();
+    refit_ = {};
     const auto & path = goal_->get_goal()->path;
     frame_ = path.header.frame_id;
     idle_tracker_.reset();
@@ -336,6 +391,7 @@ private:
   void brake(const char * reason)
   {
     send(Command{}, reason);
+    brake_reason_ = reason;
     queue_.arcs.clear();
     tracker_.invalidate();
     wait_until_ = now().seconds() + config_.latency + 0.02;
@@ -365,7 +421,18 @@ private:
         return false;
       }
       if (speed() >= 1e-4) {return false;}
-      if (started_ && !replacing_) {tracker_ = arcs.back().cursor;}
+      if (!replacing_) {
+        // An idle report can follow a lost batch. Never credit the entire
+        // unacknowledged second of motion to the ordered path cursor.
+        if (arcs.size() > 1 && !pausing_) {
+          RCLCPP_WARN(get_logger(), "Drive idle before %zu queued successors", arcs.size() - 1);
+          refit_ = {"unexpected drive idle"};
+          tracker_ = arcs.front().cursor;
+          tracker_.invalidate();
+        } else {
+          tracker_ = arcs.back().cursor;
+        }
+      }
       arcs.clear();
       replacing_ = started_ = draining_ = false;
       return true;
@@ -408,7 +475,7 @@ private:
     queue_.arcs.resize(cut->count);
     auto & last = queue_.arcs.back();
     last.end = cut->fraction;
-    last.cursor.invalidate();
+    last.cursor.pauseAt(last.velocity);
     Command stop;
     stop.after_id = last.id;
     stop.after_completion_fraction = last.end;
@@ -482,9 +549,8 @@ private:
         {
           std::lock_guard lock(*map.getMutex());
           FootprintCheck check(map, footprint, local);
-          valid = cursor.prepare(picture.pose, config_.limits, config_.width, std::ref(check),
-            queue_.arcs.empty() ? Velocity{} : queue_.arcs.back().velocity) &&
-            cursor.safe(picture.pose, horizon, std::ref(check));
+          valid = cursor.prepareSafe(picture.pose, config_.limits, config_.width, std::ref(check),
+            queue_.arcs.empty() ? Velocity{} : queue_.arcs.back().velocity, horizon);
         }
         if (valid) {
           if (idle_tracker_) {*idle_tracker_ = cursor;}
@@ -524,6 +590,10 @@ private:
     const auto start = Steady::now();
     SegmentDiagnostics msg;
     msg.header.stamp = now();
+    if (last_scan_) {
+      msg.last_scan_age = (rclcpp::Time(msg.header.stamp) - *last_scan_).seconds();
+    }
+    map_->sampleLayers(msg);
     msg.state = cycle();
     const auto preview_start = Steady::now();
     updatePreview();
@@ -536,6 +606,13 @@ private:
     msg.preview_duration_ms = ms(end - preview_start);
     previous_cycle_ = start;
 
+    msg.costmap_update_duration_ms = refresh_stats_.duration_ms;
+    msg.costmap_refresh_count = refresh_stats_.count;
+    msg.brake_reason = brake_reason_;
+    msg.refit_reason = refit_.reason;
+    msg.refit_xy_error = refit_.xy;
+    msg.refit_yaw_error = refit_.yaw;
+    msg.predicted_goal_error = refit_.goal;
     msg.queued_arcs = queue_.arcs.size();
     msg.queue_remaining = queue_.remaining();
     if (progress_ && now().seconds() - stamp() <= config_.timeout && !queue_.arcs.empty()) {
@@ -545,6 +622,10 @@ private:
         msg.completion_fraction = arc.start;
         msg.linear_velocity = arc.velocity.v;
         msg.angular_velocity = arc.velocity.w;
+        const auto limit = fit::envelope(config_.limits, arc.cursor.remaining(),
+          arc.cursor.finalLeg());
+        msg.approach_speed_limit = limit.v;
+        msg.approach_rotation_limit = limit.w;
       }
     }
     diagnostics_->publish(msg);
@@ -569,7 +650,7 @@ private:
       return "Paused";
     }
     if (!goal_) {return "Idle";}
-    if (!map_->isCurrent()) {
+    if (!map_->currentForControl(refresh_stats_)) {
       blocked("stale costmap");
       return "Stale costmap";
     }
@@ -605,7 +686,8 @@ private:
       }
       plan(pose, end, check);
       if (blocked_since_) {return "Blocked";}
-      return goal_ ? "Tracking" : "Reached goal";
+      if (!goal_) {return "Reached goal";}
+      return tracker_.orienting() ? "Final orientation" : "Tracking";
     } catch (const tf2::TransformException & ex) {
       blocked(ex.what());
       return "Transform unavailable";
@@ -636,9 +718,23 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
   auto & arcs = queue_.arcs;
   const double queue_time = get_parameter("FollowPath.queue_time").as_double();
   const double lead_time = get_parameter("FollowPath.lead_time").as_double();
+  // Drain a safe committed approach before a close-range refit can insert
+  // a pivot-drive-pivot for a millimetre-scale translation. Never complete
+  // from a projected pose. retire() must first confirm standstill.
+  if (!replacing_ && !arcs.empty()) {
+    const auto & tail = arcs.back().cursor;
+    if (!tail.orienting() && tail.atFinalApproach(end, config_.limits) &&
+      !tail.reusable(end, config_.limits))
+    {
+      draining_ = true;
+      return;
+    }
+  }
+  // Prefer correcting at the next refill. Cut committed motion only for
+  // a shift large enough to miss the position tolerance.
   const bool recover = started_ && !replacing_ && !steps_ && !arcs.empty() &&
-    arcs.back().cursor.offset(end) > fit::corridor &&
-    !queue_.finishApproach(end, endpoint_, config_.limits);
+    !arcs.back().cursor.orienting() &&
+    arcs.back().cursor.offset(end) > std::min(config_.limits.goal_xy, config_.limits.max_deviation);
   if (draining_ && !recover) {return;}
   if (!arcs.empty() && (!started_ || (!replacing_ && !recover &&
     (arcs.size() >= SegmentQueue::capacity || queue_.remaining() - age >= queue_time))))
@@ -669,6 +765,11 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
   }
   auto cursor = (arcs.empty() || replacing_) ? tracker_ :
     (cut ? arcs[cut->count - 1].cursor : arcs.back().cursor);
+  // A drift correction can put the retained boundary inside tolerance even
+  // when the original queue would overshoot. Stop there and recheck at rest.
+  const bool stop_at_cut = recover && cursor.atFinalApproach(end, config_.limits);
+  const auto original = cursor;
+  if (recover && !stop_at_cut) {cursor.invalidate();}
   if (!cut && !arcs.empty() && cursor.done()) {
     draining_ = true;
     return;
@@ -676,8 +777,8 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
   // Only the retained parent sets the boundary speed, not the current odometry.
   const auto incoming = arcs.empty() ? Velocity{} :
     arcs[cut ? cut->count - 1 : arcs.size() - 1].velocity;
-  if (!cursor.prepare(end, config_.limits, config_.width, std::ref(check), incoming) ||
-    !cursor.safe(end, config_.rollout.horizon, std::ref(check)))
+  if (!stop_at_cut && !cursor.prepareSafe(end, config_.limits, config_.width, std::ref(check),
+    incoming, config_.rollout.horizon))
   {
     tracker_.invalidate();
     if (!blocked_since_ || now().seconds() - blocked_since_ > 2.95) {
@@ -697,11 +798,22 @@ void Server::plan(Pose pose, Pose end, FootprintCheck & check)
     const auto current = replacementCut();
     if (!current || current->count != cut->count) {return;}
   }
+  if (!arcs.empty() && !replacing_ && (stop_at_cut || !cursor.samePlan(original))) {
+    const auto & limits = config_.limits;
+    const double xy = original.offset(end), yaw = original.yawOffset(end);
+    const double goal_error = original.goalError(end);
+    const char * reason = stop_at_cut ? "stop within goal tolerance" :
+      recover ? "queue recovery" : original.refitReason(end, limits);
+    if (!reason) {reason = "shifted fit blocked";}
+    refit_ = {reason, xy, yaw, goal_error};
+    RCLCPP_INFO(get_logger(), "Refit: %s, xy %.4f, yaw %.4f, predicted goal error %.4f",
+      reason, xy, yaw, goal_error);
+  }
   auto horizon = cut ? 0. : queue_.remaining() - age;
   while (horizon < queue_time && (!steps_ || *steps_) &&
     (cut || arcs.size() < SegmentQueue::capacity))
   {
-    const auto v = cursor.take();
+    const auto v = stop_at_cut ? Velocity{} : cursor.take();
     if (v.v == 0 && v.w == 0) {
       if (!arcs.empty()) {
         draining_ = true;

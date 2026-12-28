@@ -14,6 +14,42 @@ SegmentQueue straight(double speed, int count = 3)
   return q;
 }
 
+TEST(SegmentQueue, TerminalPivotTakesShortestTurnAndHoldsPosition)
+{
+  Limits limits;
+  limits.yaw = .004;
+  const auto clear = [](Pose) {return false;};
+  Pose start{0, 0, 3.};
+  const Pose goal{-.015, .001, -3.};
+  FittedTracker tracker({start, goal});
+  ASSERT_TRUE(tracker.prepare(start, limits, .324, clear));
+  ASSERT_TRUE(tracker.orienting());
+  while (!tracker.done()) {
+    const auto command = tracker.take();
+    EXPECT_EQ(command.v, 0.);
+    EXPECT_GT(command.w, 0.);
+    start = predict(start, command, arc_time);
+  }
+  EXPECT_NEAR(angle(start.yaw - goal.yaw), 0., 1e-6);
+  tracker.invalidate();  // A stale costmap brake must not lose the latch.
+  const Pose shifted{goal.x, goal.y + .05, goal.yaw + .015};
+  ASSERT_TRUE(tracker.prepare(shifted, limits, .324, clear));
+  EXPECT_TRUE(tracker.done());
+  EXPECT_TRUE(SegmentQueue{}.arrived(tracker, shifted, goal, limits));
+  EXPECT_FALSE(tracker.atFinalApproach({goal.x, goal.y + .081, goal.yaw}, limits));
+}
+
+TEST(SegmentQueue, TerminalModeRespectsOrderedProgressAndObstacles)
+{
+  const Limits limits;
+  FittedTracker reversal({{}, {.2, 0, 0}, {}});
+  EXPECT_FALSE(reversal.atFinalApproach({}, limits));
+  FittedTracker loop({{}, {.2, 0, 0}, {.2, .2, 1.57}, {0, .2, 3.14}, {0, 0, -1.57}});
+  EXPECT_FALSE(loop.atFinalApproach({}, limits));
+  FittedTracker pivot({{}, {.01, 0, 1.}});
+  EXPECT_FALSE(pivot.prepare({}, limits, .324, [](Pose p) {return p.yaw > .5;}));
+}
+
 TEST(SegmentQueue, RefillUsesRemainingFraction)
 {
   auto q = straight(0.3, 10);
@@ -54,9 +90,9 @@ TEST(SegmentQueue, RecoveryReservesLatencyAndBraking)
 TEST(SegmentQueue, GoalToleranceOnlyAfterRetirement)
 {
   const Limits limits;
-  EXPECT_DOUBLE_EQ(limits.goal_xy, .065);
+  EXPECT_DOUBLE_EQ(limits.goal_xy, .080);
   EXPECT_DOUBLE_EQ(limits.max_deviation, .15);
-  const Pose goal{1., 0, 0}, residual{1., .065, 0};
+  const Pose goal{1., 0, 0}, residual{1., .080, 0};
   FittedTracker tracker(std::vector<Pose>{{}, goal});
   ASSERT_TRUE(tracker.prepare({}, limits, .324, [](Pose) {return false;}));
   SegmentQueue queue;
@@ -64,12 +100,42 @@ TEST(SegmentQueue, GoalToleranceOnlyAfterRetirement)
   while (!tracker.done()) {tracker.take();}
   queue.arcs.push_back({1, {.03, 0}, tracker});
   EXPECT_FALSE(queue.arrived(tracker, residual, goal, limits));
-  EXPECT_TRUE(queue.finishApproach(residual, goal, limits));
-  EXPECT_FALSE(queue.finishApproach({1., .07, 0}, goal, limits));
+  EXPECT_TRUE(tracker.atFinalApproach(residual, limits));
+  EXPECT_FALSE(tracker.atFinalApproach({1., .09, 0}, limits));
   queue.arcs.clear();
   EXPECT_TRUE(queue.arrived(tracker, residual, goal, limits));
-  EXPECT_FALSE(queue.arrived(tracker, {1., .0651, 0}, goal, limits));
-  EXPECT_FALSE(queue.arrived(tracker, {1., .05, limits.yaw + .001}, goal, limits));
+  EXPECT_FALSE(queue.arrived(tracker, {1., .0801, 0}, goal, limits));
+  EXPECT_FALSE(queue.arrived(tracker, {1., .05, limits.goal_yaw + .001}, goal, limits));
+}
+
+TEST(SegmentQueue, ShiftedArrivalAvoidsTranslatingAgain)
+{
+  const auto clear = [](Pose) {return false;};
+  Limits limits;
+  limits.speed = .30;
+  limits.goal_crawl_distance = .05;
+  const Pose goal{1., 0, 0};
+  FittedTracker tracker({{}, goal});
+  ASSERT_TRUE(tracker.prepare({}, limits, .324, clear));
+  while (!tracker.done()) {tracker.take();}
+  const Pose settled{1., .074, .045};
+  EXPECT_TRUE(SegmentQueue{}.arrived(tracker, settled, goal, limits));
+  const Pose outside_yaw{1., .074, .060};
+  EXPECT_FALSE(SegmentQueue{}.arrived(tracker, outside_yaw, goal, limits));
+  tracker.invalidate();
+  ASSERT_TRUE(tracker.prepare(outside_yaw, limits, .324, clear));
+  ASSERT_TRUE(tracker.orienting());
+  ASSERT_FALSE(tracker.done());
+  while (!tracker.done()) {
+    const auto v = tracker.take();
+    EXPECT_EQ(v.v, 0.);
+    EXPECT_LT(v.w, 0.);
+    EXPECT_GE(v.w, -.300001);
+  }
+  // An intentional 74 mm drive from a new goal still translates.
+  FittedTracker fresh({{}, {.074, 0, 0}});
+  ASSERT_TRUE(fresh.prepare({}, limits, .324, clear));
+  EXPECT_GT(fresh.take().v, 0.);
 }
 
 TEST(SegmentQueue, PauseRespectsProgressAgeAndBraking)

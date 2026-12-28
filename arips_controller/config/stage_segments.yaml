@@ -23,13 +23,20 @@ segment_controller:
       max_rot_vel: 1.15
       min_vel: 0.03
       lin_decelleration: 0.6
-      goal_crawl_distance: 0.015
+      goal_slowdown_distance: 0.35
+      goal_crawl_distance: 0.05
+      goal_approach_speed: 0.05
+      goal_approach_rot_vel: 0.30
       segment_end_crawl_distance: 0.015
       max_centrifugal_accel: 0.2
       lookahead_dist: 0.10
       lookahead_dist_close_obstacle: 0.08
       segment_xy_tolerance: 0.0025
-      goal_xy_tolerance: 0.065
+      goal_xy_tolerance: 0.080
+      orientation_entry_distance: 0.030
+      goal_yaw_tolerance: 0.05235987755982988
+      refit_xy_threshold: 0.060
+      refit_yaw_threshold: 0.080
       max_deviation: 0.15
       segment_yaw_tolerance: 0.004
       collision_lookahead_time: 1.5
@@ -40,7 +47,7 @@ local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: $(var use_sim_time)
-      update_frequency: 10.0
+      update_frequency: 20.0
       publish_frequency: 2.0
       global_frame: map
       robot_base_frame: arips_wheel_center
@@ -49,7 +56,7 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.025
-      footprint: '[[0.115, -0.089], [0.115, 0.089], [-0.011, 0.215], [-0.189, 0.215], [-0.315, 0.089], [-0.315, -0.089], [-0.189, -0.215], [-0.011, -0.215]]'
+      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
       footprint_padding: 0.01
       plugins: [static_layer, obstacle_layer, inflation_layer]
       static_layer:
@@ -63,6 +70,7 @@ local_costmap:
           topic: /dscan
           max_obstacle_height: 2.0
           observation_persistence: 0.15
+          expected_update_rate: 0.3
           data_type: LaserScan
           clearing: true
           marking: true
@@ -81,7 +89,7 @@ global_costmap:
       global_frame: map
       robot_base_frame: arips_wheel_center
       resolution: 0.05
-      footprint: '[[0.115, -0.089], [0.115, 0.089], [-0.011, 0.215], [-0.189, 0.215], [-0.315, 0.089], [-0.315, -0.089], [-0.189, -0.215], [-0.011, -0.215]]'
+      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
       footprint_padding: 0.03
       plugins: [static_layer, obstacle_layer, inflation_layer]
       static_layer:

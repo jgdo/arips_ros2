@@ -122,17 +122,68 @@ TEST(Biarc, ExactTightSAndPartialRestart)
   checkPose(p, path.back());
 }
 
+TEST(Biarc, RefillKeepsTimedCommandsAndAccumulatesDrift)
+{
+  Limits limits;
+  limits.speed = .3;
+  const Pose goal{1.5, 0, 0};
+  FittedTracker tracker({{}, goal});
+  ASSERT_TRUE(tracker.prepare({}, limits, .324, clear));
+  auto reference = tracker;
+  Pose expected{};
+  for (int i = 0; i < 10; ++i) {
+    const auto v = tracker.take();
+    reference.take();
+    expected = predict(expected, v, arc_time);
+    const Pose measured{expected.x, .003 * (i + 1), .02};
+    ASSERT_TRUE(tracker.prepareSafe(measured, limits, .324, clear, v, 1.5));
+  }
+  EXPECT_NEAR(tracker.offset({expected.x, .03, 0}), .03, 1e-8);
+  EXPECT_TRUE(tracker.reusable({expected.x, .048, 0}, limits));
+  EXPECT_FALSE(tracker.reusable({expected.x, .061, 0}, limits));
+  EXPECT_FALSE(tracker.reusable({expected.x, 0, .081}, limits));
+  while (!reference.done()) {
+    const auto v = tracker.take(), original = reference.take();
+    EXPECT_EQ(v.v, original.v);
+    EXPECT_EQ(v.w, original.w);
+  }
+  EXPECT_TRUE(tracker.done());
+}
+
+TEST(Biarc, SmallShiftStillChecksObstaclesAndFinalHeading)
+{
+  Limits limits;
+  limits.speed = .3;
+  FittedTracker tracker({{}, {1., 0, 0}});
+  ASSERT_TRUE(tracker.prepare({}, limits, .324, clear));
+  const Pose shifted{0, .025, 0};
+  EXPECT_TRUE(tracker.reusable(shifted, limits));
+  const auto wall = [](Pose p) {return p.x >= .2;};
+  EXPECT_FALSE(tracker.prepareSafe(shifted, limits, .324, wall, {.2, 0}, 1.5));
+
+  FittedTracker arrival({{}, {.1, 0, 0}});
+  ASSERT_TRUE(arrival.prepare({}, limits, .324, clear));
+  while (!arrival.done()) {arrival.take();}
+  const Pose stopped{.1, .05, .06};
+  ASSERT_TRUE(arrival.prepare(stopped, limits, .324, clear));
+  ASSERT_TRUE(arrival.orienting());
+  EXPECT_FALSE(arrival.done());
+  EXPECT_DOUBLE_EQ(arrival.take().v, 0.);
+}
+
 TEST(Biarc, RecoveryUsesOriginalLegAndPreservesEndpoint)
 {
+  Limits limits;
+  limits.refit_xy = .04;  // Exercise an actual refit on each 5 cm shift.
   for (double direction : {-1., 1.}) {
     const Pose goal{direction, 0, 0};
     FittedTracker tracker({{}, goal});
-    ASSERT_TRUE(tracker.prepare({}, Limits{}, .324, clear));
+    ASSERT_TRUE(tracker.prepare({}, limits, .324, clear));
     Pose p{};
     for (double shift : {.05, -.05, .05}) {
       p.y += shift;
       EXPECT_NEAR(tracker.offset(p), .05, 1e-8);
-      ASSERT_TRUE(tracker.prepare(p, Limits{}, .324, clear));
+      ASSERT_TRUE(tracker.prepare(p, limits, .324, clear));
       EXPECT_NEAR(tracker.deviation(p), std::abs(p.y), 1e-8);
       for (int j = 0; j < 5; ++j) {
         const auto cmd = tracker.take();
@@ -223,7 +274,7 @@ TEST(Biarc, RoundBendAtSpeedAndArriveAligned)
     double travel = 0, slow_turn = 0, worst = 0;
     while (!tracker.done()) {
       const auto v = tracker.take();
-      if (travel > .25 && travel < 1.2) {EXPECT_GT(d * v.v, .25);}
+      if (travel > .25 && tracker.remaining() > limits.slowdown_distance) {EXPECT_GT(d * v.v, .25);}
       if (std::abs(v.v) < .05) {slow_turn += std::abs(v.w) * arc_time;}
       EXPECT_LE(std::abs(v.v * v.w), limits.centrifugal + 1e-7);
       EXPECT_LE(std::abs(v.w), limits.rotation + 1e-7);
@@ -249,6 +300,96 @@ TEST(Biarc, RoundBendAtSpeedAndArriveAligned)
     }
     checkPose(p, path.back());
   }
+}
+
+TEST(Biarc, FinalEnvelopeCoversLongArcsAndRefits)
+{
+  Limits limits;
+  limits.speed = .30;
+  limits.rotation = 1.15;
+  limits.goal_crawl_distance = .05;
+  limits.deceleration = .6;
+  EXPECT_NEAR(fit::envelope(limits, .20, true).v, .175, 1e-8);
+  EXPECT_EQ(fit::envelope(limits, .04, false).v, limits.speed);
+  EXPECT_EQ(fit::envelope(limits, 0, true).w, .30);
+  for (double d : {-1., 1.}) {
+    for (double k : {0., 1., 8.}) {
+      Pose pose{};
+      std::vector<fit::Piece> pieces;
+      const fit::Primitive arc{d, k};
+      ASSERT_TRUE(fit::encode({arc}, pose, 0, limits, .324, pieces));
+      checkPose(pose, arc.at({}));
+      double previous = 0;
+      bool crawl = false;
+      for (const auto & piece : pieces) {
+        const auto v = piece.velocity;
+        const double left = piece.remaining - std::abs(v.v) * arc_time;
+        const auto cap = fit::envelope(limits, left, true);
+        EXPECT_LE(std::abs(v.v), cap.v + 1e-7);
+        EXPECT_LE(std::abs(v.w), cap.w + 1e-7);
+        EXPECT_NEAR(v.w, d * k * v.v, 1e-6);
+        const double speed = peak(v, .324);
+        EXPECT_LE(std::abs(previous - speed), limits.deceleration * arc_time + 1e-7);
+        previous = speed;
+        if (k == 0 && left > .4 && left < .8) {EXPECT_GT(d * v.v, .27);}
+        if (k == 0 && left > .05 && left < .35) {
+          EXPECT_GE(d * v.v, cap.v - .04);
+        }
+        if (left < .05 && left > .015) {
+          crawl = true;
+          if (k == 0) {EXPECT_GT(d * v.v, .045);}
+        }
+      }
+      EXPECT_TRUE(crawl);
+    }
+    FittedTracker tracker({{}, {.045 * d, 0, 0}});
+    ASSERT_TRUE(tracker.prepare({}, limits, .324, clear, {.24 * d, 0}));
+    while (!tracker.done()) {EXPECT_LE(std::abs(tracker.take().v), .050001);}
+  }
+}
+
+TEST(Biarc, PredictedGoalAndEarlyApproachCorrection)
+{
+  Limits limits;
+  limits.speed = .30;
+  FittedTracker tracker({{}, {2, 0, 0}});
+  ASSERT_TRUE(tracker.prepare({}, limits, .324, clear));
+  EXPECT_FALSE(tracker.reusable({0, 0, .05}, limits));
+  EXPECT_TRUE(tracker.reusable({0, .05, -.025}, limits));
+  EXPECT_NEAR(tracker.goalError({0, .05, -.025}), .000625, 1e-6);
+  Pose pose{};
+  while (tracker.remaining() > .31) {pose = predict(pose, tracker.take(), arc_time);}
+  EXPECT_TRUE(tracker.reusable({pose.x, .045, 0}, limits));
+  pose.x += .045;
+  EXPECT_STREQ(tracker.refitReason(pose, limits), "approach drift");
+  pose.x -= .045;
+  while (tracker.remaining() > .07) {pose = predict(pose, tracker.take(), arc_time);}
+  pose.y = .074;
+  EXPECT_TRUE(tracker.reusable(pose, limits));
+  pose.y = .081;
+  EXPECT_FALSE(tracker.reusable(pose, limits));
+}
+
+TEST(Biarc, RecoveryAvoidsOpposingTurnsForShortLateralMiss)
+{
+  const Limits limits;
+  const Pose goal{.13, .03, 0};
+  const std::vector<Pose> path{{}, goal};
+  fit::Curve detour{{0, 1.2}, {.03, 0}, {0, -1.2}, {.12, 0}};
+  auto blocked = detour;
+  fit::easeFinish(blocked, path, {}, 1, limits, [](Pose p) {return p.x > .05;});
+  EXPECT_EQ(blocked.size(), detour.size());
+  fit::easeFinish(detour, path, {}, 1, limits, clear);
+  Pose pose{};
+  double turn = 0;
+  for (auto part : detour) {
+    EXPECT_GT(part.travel, 0.);
+    pose = part.at(pose);
+    turn += std::abs(part.turn);
+  }
+  EXPECT_LT(turn, .5);
+  EXPECT_LE(fit::distance(pose, goal), limits.goal_xy);
+  EXPECT_NEAR(angle(pose.yaw - goal.yaw), 0., 1e-6);
 }
 
 TEST(Biarc, InteriorDeviationRequiresSubdivision)

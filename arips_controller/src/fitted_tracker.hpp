@@ -32,73 +32,126 @@ inline double junction(Velocity a, Velocity b, double width)
   return change ? .008 / change : 1.5;
 }
 
+// The goal envelope uses unsigned centreline travel, including on reverse
+// legs. A terminal pivot has zero travel but still needs the yaw-rate cap.
+inline Velocity envelope(const Limits & limits, double remaining, bool final)
+{
+  if (!final) {return {limits.speed, limits.rotation};}
+  const double u = std::clamp((remaining - limits.goal_crawl_distance) /
+    (limits.slowdown_distance - limits.goal_crawl_distance), 0., 1.);
+  return {std::lerp(std::min(limits.speed, limits.approach_speed), limits.speed, u),
+    std::lerp(std::min(limits.rotation, limits.approach_rotation), limits.rotation, u)};
+}
+
+// A command lasts a whole drive period. Bound it at the far end of its
+// travel too, so a period crossing into the crawl cannot carry cruise speed.
+inline Velocity periodLimit(const Limits & limits, double remaining, bool final)
+{
+  const auto cap = envelope(limits, remaining, final);
+  return envelope(limits, remaining - arc_time * cap.v, final);
+}
+
 // Use faster-wheel distance as the profile coordinate, including on pivots.
+// Subdivide the approach for braking, but round time only once per primitive.
 inline bool encode(
   const Curve & curve, Pose & pose, size_t leg, const Limits & limits,
   double width, std::vector<Piece> & pieces, bool final = true, Velocity incoming = {})
 {
-  const double acceleration = std::min(wheel_acceleration, limits.deceleration);
-  struct Run {Velocity unit; double length, cap;};
+  const double a = std::min(wheel_acceleration, limits.deceleration);
+  struct Run {Velocity unit; double length, cap; size_t primitive;};
   std::vector<Run> runs;
-  std::vector<double> speed(curve.size() + 1);
   double travel = 0;
-  for (auto p : curve) {
-    travel += std::abs(p.travel);
-  }
-  for (auto p : curve) {
+  for (auto p : curve) {travel += std::abs(p.travel);}
+  double left = travel;
+  for (size_t i = 0; i < curve.size(); ++i) {
+    const auto p = curve[i];
     const double length = peak({p.travel, p.turn}, width);
-    Velocity unit{p.travel / length, p.turn / length};
+    if (!(length > 0 && std::isfinite(length))) {return false;}
+    const Velocity unit{p.travel / length, p.turn / length};
     double cap = 1.5;
-    if (unit.v) {
-      const double crawl = final ? limits.goal_crawl_distance : limits.segment_end_crawl_distance;
-      const double linear = travel <= crawl ? std::min(limits.min_speed,
-            limits.speed) : limits.speed;
-      cap = std::min(cap, linear / std::abs(unit.v));
-    }
-    if (unit.w) {cap = std::min(cap, limits.rotation / std::abs(unit.w));}
     if (unit.v && unit.w) {
       cap = std::min(cap, std::sqrt(limits.centrifugal / std::abs(unit.v * unit.w)));
     }
-    if (!(cap > 0 && length > 0 && std::isfinite(length))) {return false;}
-    if (runs.empty() && peak(incoming, width) > 0) {
-      const double u = peak(incoming, width);
-      speed.front() = std::min({cap, u,
-        junction({incoming.v / u, incoming.w / u}, unit, width)});
+    const double distance = std::abs(p.travel);
+    const double zone = std::clamp(limits.slowdown_distance + arc_time * limits.speed -
+      (left - distance), 0., distance);
+    // A very large configured zone must not cause unbounded subdivision.
+    const int count = final ? int(std::clamp(std::ceil(zone / .005), 1., 1000.)) : 1;
+    for (int j = 0; j < count; ++j) {
+      // Keep the entire cruise portion of a long straight in the first run.
+      const double tail = count == 1 ? 0 : zone * (count - 1 - j) / count;
+      const double ds = count == 1 ? length :
+        (j ? zone / count : distance - tail) / std::abs(unit.v);
+      const auto limit = periodLimit(limits, left - distance + tail, final);
+      double top = cap;
+      if (unit.v) {
+        const double linear = !final && travel <= limits.segment_end_crawl_distance ?
+          std::min(limits.min_speed, limit.v) : limit.v;
+        top = std::min(top, linear / std::abs(unit.v));
+      }
+      if (unit.w) {top = std::min(top, limit.w / std::abs(unit.w));}
+      if (!(top > 0)) {return false;}
+      runs.push_back({unit, ds, top, i});
     }
-    if (!runs.empty()) {
-      const auto & prev = runs.back();
-      const double entry = speed[runs.size() - 1];
-      speed[runs.size()] = std::min({prev.cap, cap, junction(prev.unit, unit, width),
-            std::sqrt(entry * entry + 2 * acceleration * prev.length)});
-    }
-    runs.push_back({unit, length, cap});
+    left -= distance;
   }
-  for (size_t i = runs.size(); i-- > 0; ) {
+
+  std::vector<double> speed(runs.size() + 1);
+  const double u = peak(incoming, width);
+  if (!runs.empty() && u > 0) {
+    speed.front() = std::min({runs.front().cap, u,
+      junction({incoming.v / u, incoming.w / u}, runs.front().unit, width)});
+  }
+  for (size_t i = 1; i < runs.size(); ++i) {
+    const auto & prev = runs[i - 1];
+    speed[i] = std::min({prev.cap, runs[i].cap, junction(prev.unit, runs[i].unit, width),
+        std::sqrt(speed[i - 1] * speed[i - 1] + 2 * a * prev.length)});
+  }
+  for (size_t i = runs.size(); i-- > 0;) {
     speed[i] = std::min(speed[i],
-      std::sqrt(speed[i + 1] * speed[i + 1] + 2 * acceleration * runs[i].length));
+      std::sqrt(speed[i + 1] * speed[i + 1] + 2 * a * runs[i].length));
   }
+
+  struct Ramp {double top, up, down, duration;};
+  std::vector<Ramp> ramps;
   for (size_t i = 0; i < runs.size(); ++i) {
-    const auto [unit, length, cap] = runs[i];
-    const double a = acceleration, u = speed[i], v = speed[i + 1];
-    const double top = std::min(cap, std::sqrt(a * length + (u * u + v * v) / 2));
-    const double up = (top - u) / a, down = (top - v) / a;
-    const double total = (length + a * (up * up + down * down) / 2) / top;
+    const auto & run = runs[i];
+    const double v = speed[i], w = speed[i + 1];
+    const double top = std::min(run.cap, std::sqrt(a * run.length + (v * v + w * w) / 2));
+    const double up = (top - v) / a, down = (top - w) / a;
+    ramps.push_back({top, up, down, (run.length + a * (up * up + down * down) / 2) / top});
+  }
+  size_t r = 0;
+  for (size_t i = 0; i < curve.size(); ++i) {
+    double total = 0;
+    size_t end = r;
+    while (end < runs.size() && runs[end].primitive == i) {total += ramps[end++].duration;}
     if (!(total < 3600)) {return false;}
     const int count = std::max(1, int(std::ceil(total / arc_time - 1e-10)));
-    auto position = [&](double t) {
-        if (t <= up) {return t * (u + a * t / 2);}
-        if (t < total - down) {return top * t - a * up * up / 2;}
-        return length - (total - t) * (v + a * (total - t) / 2);
-      };
     const Pose start = pose;
-    for (int j = 0; j < count; ++j) {
-      const double ds = position(total * (j + 1) / count) - position(total * j / count);
+    const auto unit = runs[r].unit;
+    double base = 0, time = 0, last = 0;
+    for (int j = 1; j <= count; ++j) {
+      const double target = total * j / count;
+      while (r + 1 < end && target > time + ramps[r].duration) {
+        base += runs[r].length;
+        time += ramps[r++].duration;
+      }
+      const auto [top, up, down, dt] = ramps[r];
+      const double t = target - time;
+      double position = base;
+      if (t <= up) {position += t * (speed[r] + a * t / 2);}
+      else if (t < dt - down) {position += top * t - a * up * up / 2;}
+      else {position += runs[r].length - (dt - t) * (speed[r + 1] + a * (dt - t) / 2);}
+      const double ds = position - last;
+      last = position;
       const Velocity cmd{float(unit.v * ds / arc_time), float(unit.w * ds / arc_time)};
       if (peak(cmd, width) < 1e-6) {return false;}
       pieces.push_back({pose, cmd, leg, travel});
       pose = predict(pose, cmd, arc_time);
       travel -= std::abs(cmd.v) * arc_time;
     }
+    r = end;
     const auto exact = curve[i].at(start);
     if (distance(pose, exact) > 1e-6 || std::abs(angle(pose.yaw - exact.yaw)) > 1e-6) {
       return false;
@@ -109,7 +162,8 @@ inline bool encode(
 
 // Plan in distance first, then integrate the resulting motion over whole
 // drive periods. Rounding each short arc to its own period causes speed dips.
-inline Curve sample(const Curve & curve, const Limits & limits, double width, Velocity entry)
+inline Curve sample(
+  const Curve & curve, const Limits & limits, double width, Velocity entry, bool final)
 {
   const size_t n = curve.size();
   const double ds = std::abs(curve.front().travel);
@@ -126,9 +180,10 @@ inline Curve sample(const Curve & curve, const Limits & limits, double width, Ve
   for (size_t i = 0; i < n; ++i) {
     const double k = std::abs(curve[i].turn) / ds;
     const double factor = 1 + width * k / 2;
-    double cap = std::min(1.5 / factor, limits.speed);
+    const auto limit = periodLimit(limits, (n - i - 1) * ds, final);
+    double cap = std::min(1.5 / factor, limit.v);
     if (k > 0) {
-      cap = std::min({cap, limits.rotation / k, std::sqrt(limits.centrifugal / k)});
+      cap = std::min({cap, limit.w / k, std::sqrt(limits.centrifugal / k)});
     }
     if (i) {
       // Reserve a stop when an inner wheel must reverse direction.
@@ -185,16 +240,59 @@ inline Curve sample(const Curve & curve, const Limits & limits, double width, Ve
   return result;
 }
 
-// Compare with the exact fit and retain it if rounding is blocked, slower
-// or inaccurate. Never round across a requested pivot or a direction change.
+// Match the parent's curvature, then fade the heading correction to zero
+// over 20-60 cm. Leave space to align the endpoint on short approaches.
+inline void matchEntry(Curve & shape, Velocity entry)
+{
+  const double ds = shape.front().travel;
+  const double delta = ds * entry.w / entry.v - shape.front().turn;
+  const double reach = std::clamp(shape.size() * std::abs(ds) - .40, .20, .60);
+  const size_t n = std::min(shape.size(), size_t(std::ceil(reach / std::abs(ds))));
+  double previous = 0;
+  for (size_t i = 1; i <= n; ++i) {
+    const double fade = double(n - i) / (n - 1);
+    const double offset = delta * i * fade * fade;
+    shape[i - 1].turn += offset - previous;
+    previous = offset;
+  }
+}
+
+// Charge a half second for an abrupt speed drop or inner-wheel reversal.
+// This permits a slightly longer smooth fit without rewarding a slow crawl.
+inline int disruption(Velocity a, Velocity b, double width)
+{
+  if (std::abs(a.v) - std::abs(b.v) > .07) {return 1;}
+  for (double offset : {-width / 2, width / 2}) {
+    if ((a.v + offset * a.w) * (b.v + offset * b.w) < 0) {return 1;}
+  }
+  return 0;
+}
+
+// Only replace an exact fit with a checked, continuous alternative.
 inline void roundFit(const Curve & curve, const std::vector<Pose> & path, Pose start,
   const Limits & limits, double width, Velocity entry, const Blocked & blocked,
-  size_t first, std::vector<Piece> & pieces, Pose & end)
+  size_t first, std::vector<Piece> & pieces, Pose & end, bool final)
 {
-  if (curve.size() < 2) {return;}
+  if (curve.empty() || (curve.size() < 2 && !entry.v)) {return;}
+  bool blended_arrival = false;
+  size_t first_move = 1, last_move = path.size() - 1;
+  while (first_move < path.size() && distance(path[first_move - 1], path[first_move]) < .0001) {
+    ++first_move;
+  }
+  while (last_move && distance(path[last_move - 1], path[last_move]) < .0001) {--last_move;}
   for (size_t i = 1; i < path.size(); ++i) {
     if (distance(path[i - 1], path[i]) < .0001 &&
-      std::abs(angle(path[i].yaw - path[i - 1].yaw)) > 1e-5) {return;}
+      std::abs(angle(path[i].yaw - path[i - 1].yaw)) > 1e-5)
+    {
+      // Multiple co-located lattice poses can describe one boundary
+      // turn. Keep interior pivots and any actual in-place command intact.
+      if ((i > first_move && i < last_move) ||
+        std::any_of(curve.begin(), curve.end(), [](Primitive p) {return p.travel == 0;}))
+      {
+        return;
+      }
+      blended_arrival = true;
+    }
   }
   Pose goal{};
   double length = 0;
@@ -206,12 +304,25 @@ inline void roundFit(const Curve & curve, const std::vector<Pose> & path, Pose s
   if (length < .25 || length > 50 || first >= pieces.size()) {return;}
   const double tolerance = std::min(.10, limits.max_deviation);
   const size_t leg = pieces[first].leg;
+  size_t best = pieces.size() - first;
+  auto previous = entry;
+  for (size_t i = first; i < pieces.size(); ++i) {
+    best += 5 * disruption(previous, pieces[i].velocity, width);
+    previous = pieces[i].velocity;
+  }
   for (double radius : {.36, .28, .16}) {
     auto shape = smooth(curve, length, radius);
-    if (!align(shape, goal)) {continue;}
-    auto commands = sample(shape, limits, width, entry);
-    if (commands.empty() || commands.size() >= pieces.size() - first ||
-      !align(commands, goal)) {continue;}
+    // A tight terminal arc produces a sharp change in curvature slope at
+    // the edge of the first window. Ease that transition before timing.
+    if (blended_arrival) {shape = smooth(shape, length, radius * .5);}
+    const bool match = entry.v * shape.front().travel > 0 && std::abs(entry.v) > .05;
+    if (match) {matchEntry(shape, entry);}
+    if (!align(shape, goal, match)) {continue;}
+    auto commands = sample(shape, limits, width, entry, final);
+    if (commands.empty() || commands.size() >= best ||
+      !align(commands, goal, match)) {continue;}
+    size_t cost = commands.size();
+    previous = entry;
     double travel = 0;
     bool valid = true;
     for (auto & cmd : commands) {
@@ -219,8 +330,18 @@ inline void roundFit(const Curve & curve, const std::vector<Pose> & path, Pose s
       if (std::abs(v.v) > limits.speed + 1e-7 || std::abs(v.w) > limits.rotation + 1e-7 ||
         std::abs(v.v * v.w) > limits.centrifugal + 1e-7 || peak(v, width) > 1.5 ||
         peak(v, width) < 1e-6) {valid = false; break;}
+      cost += 5 * disruption(previous, v, width);
+      previous = v;
       cmd = {v.v * arc_time, v.w * arc_time};
       travel += std::abs(cmd.travel);
+    }
+    if (!valid || cost >= best) {continue;}
+    double left = travel;
+    for (auto cmd : commands) {
+      left -= std::abs(cmd.travel);
+      const auto limit = envelope(limits, left, final);
+      if (std::abs(cmd.travel) > arc_time * (limit.v + 1e-7) ||
+        std::abs(cmd.turn) > arc_time * (limit.w + 1e-7)) {valid = false; break;}
     }
     double error = 0;
     if (!valid || !follows(commands, start, path, 0, path.size() - 1, error, tolerance) ||
@@ -335,6 +456,62 @@ inline void blend(std::vector<Pose> & path, Pose start, int direction)
   }
   path.swap(result);
 }
+
+// A short lateral correction to the exact endpoint can require two large
+// opposite turns. Search the goal disk for a shorter tangent-connected
+// arrival. Keep at least 60% of the tolerance for subsequent drift.
+inline void easeFinish(Curve & curve, const std::vector<Pose> & path, Pose start,
+  int direction, const Limits & limits, const Blocked & blocked)
+{
+  double left = 0, turning = 0, requested = 0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    const double ds = distance(path[i - 1], path[i]);
+    if (ds < .0001 && distance(path[i], path.back()) > .0001 &&
+      std::abs(angle(path[i].yaw - path[i - 1].yaw)) > 1e-5) {return;}
+    requested += std::abs(angle(path[i].yaw - path[i - 1].yaw));
+    left += ds;
+  }
+  if (left > limits.slowdown_distance || !direction) {return;}
+  for (auto part : curve) {turning += std::abs(part.turn);}
+  const auto goal = path.back();
+  const double turn = angle(goal.yaw - start.yaw);
+
+  const double mid = start.yaw + turn / 2;
+  const double lateral = (goal.y - start.y) * std::cos(mid) - (goal.x - start.x) * std::sin(mid);
+  // On a nearly straight approach, use a single constant-curvature arc
+  // with the requested terminal yaw instead of steering across the goal.
+  if (std::abs(turn) <= limits.refit_yaw && requested <= limits.refit_yaw &&
+    std::abs(lateral) <= .4 * limits.goal_xy && std::abs(lateral) > corridor)
+  {
+    const double chord = (goal.x - start.x) * std::cos(mid) + (goal.y - start.y) * std::sin(mid);
+    Curve direct{{chord * (turn == 0 ? 1 : .5 * turn / std::sin(.5 * turn)), turn}};
+    double error = 0;
+    if (direction * chord > 0 &&
+      follows(direct, start, path, 0, path.size() - 1, error, std::min(.10, limits.max_deviation)) &&
+      clear(start, direct, blocked)) {curve = direct; return;}
+  }
+  if (turning < std::max(requested, std::abs(turn)) + .35) {return;}
+  const double margin = .4 * limits.goal_xy * (1 - left / limits.slowdown_distance);
+  const double shift = std::clamp(lateral, -margin, margin);
+  const Pose target{goal.x + shift * std::sin(mid), goal.y - shift * std::cos(mid), goal.yaw};
+  for (double ratio : {1., .5, 2.}) {
+    auto candidate = biarc(start, target, direction, ratio);
+    if (candidate.empty()) {continue;}
+    double total = 0;
+    for (auto arc : candidate) {
+      if (!(direction * arc.travel > 1e-6 && std::abs(arc.turn) <= pi)) {total = INFINITY; break;}
+      total += std::abs(arc.turn);
+    }
+    double error = 0;
+    if (total + .01 < turning &&
+      follows(candidate, start, path, 0, path.size() - 1, error, std::min(.10, limits.max_deviation)) &&
+      clear(start, candidate, blocked))
+    {
+      curve = std::move(candidate);
+      turning = total;
+    }
+  }
+}
 }  // namespace fit
 
 class FittedTracker
@@ -346,6 +523,7 @@ class FittedTracker
   Pose end_{};
   fit::Projection anchor_{};
   double window_ = .15;
+  bool orienting_ = false, resume_translation_ = false, progressed_ = false;
 
 public:
   FittedTracker() = default;
@@ -359,9 +537,30 @@ public:
   double remaining() const {return plan_ && !done() ? plan_->at(next_).remaining : 0;}
   void invalidate() {plan_.reset(); next_ = 0;}
 
-  double offset(Pose pose) const
+  // A scheduled pause deliberately leaves part of the commanded translation
+  // unfinished. Resume that motion even if the cut was near the endpoint.
+  void pauseAt(Velocity velocity)
   {
-    return plan_ ? fit::distance(pose, done() ? end_ : plan_->at(next_).start) : 0.;
+    invalidate();
+    resume_translation_ = velocity.v != 0;
+  }
+
+  bool finalLeg() const {return legs_ && leg_ + 1 == legs_->size();}
+  bool samePlan(const FittedTracker & other) const {return plan_ == other.plan_;}
+  Pose expected() const {return done() ? end_ : plan_->at(next_).start;}
+  double offset(Pose pose) const {return plan_ ? fit::distance(pose, expected()) : 0.;}
+  double yawOffset(Pose pose) const {return plan_ ? angle(pose.yaw - expected().yaw) : 0.;}
+
+  // Applying the remaining commands at a corrected pose rigidly transforms
+  // the timed endpoint. Compare that point against the actual goal.
+  double goalError(Pose pose) const
+  {
+    if (!plan_) {return 0.;}
+    const auto p = expected();
+    const double dx = end_.x - p.x, dy = end_.y - p.y;
+    const double c = std::cos(yawOffset(pose)), s = std::sin(yawOffset(pose));
+    return fit::distance({pose.x + c * dx - s * dy, pose.y + s * dx + c * dy, 0},
+      legs_->back().points.back());
   }
 
   double deviation(Pose pose) const
@@ -370,16 +569,85 @@ public:
     return fit::distance(pose, fit::project(legs_->at(leg_).points, pose, anchor_, window_).point);
   }
 
+  bool orienting() const {return orienting_;}
+
+  const char * refitReason(Pose pose, const Limits & limits) const
+  {
+    if (!plan_) {return "no timed fit";}
+    const double error = offset(pose), miss = goalError(pose);
+    if (error > limits.max_deviation) {return "path deviation";}
+    if (miss > limits.goal_xy) {return "predicted goal miss";}
+    // Settle small heading errors at rest. A short drive between opposed
+    // turns would cost more than keeping the existing timed approach.
+    if (finalLeg() && remaining() <= limits.goal_xy) {return nullptr;}
+    if (error > limits.refit_xy) {return "position shift";}
+    if (std::abs(yawOffset(pose)) > limits.refit_yaw) {return "heading shift";}
+    // Leave room to correct progress drift before the final bend. A small
+    // purely lateral shift on a straight finish can simply be carried to
+    // rest. Steering across it over a few centimetres would cause an S-turn.
+    const double margin = .4 * limits.goal_xy;
+    if (finalLeg() && remaining() <= limits.slowdown_distance &&
+      remaining() > .5 * limits.slowdown_distance && error > margin && miss > margin)
+    {
+      const auto p = expected();
+      const double along = (pose.x - p.x) * std::cos(p.yaw) + (pose.y - p.y) * std::sin(p.yaw);
+      if (std::abs(along) > margin || std::abs(angle(end_.yaw - p.yaw)) > limits.refit_yaw) {
+        return "approach drift";
+      }
+    }
+    return nullptr;
+  }
+
+  bool reusable(Pose pose, const Limits & limits) const {return !refitReason(pose, limits);}
+
+  // Proximity alone can select the outbound side of a loop or reversal.
+  // Require ordered progress to the last few centimetres of the final leg.
+  bool atFinalApproach(Pose pose, const Limits & limits) const
+  {
+    if (!legs_ || leg_ + 1 != legs_->size()) {return false;}
+    const auto & points = legs_->back().points;
+    const double radius = (orienting_ || progressed_) ? limits.goal_xy :
+      std::min(limits.orientation_entry, limits.goal_xy);
+    if (fit::distance(pose, points.back()) > radius) {return false;}
+    if (orienting_ || done()) {return true;}
+    double left = 0;
+    auto previous = anchor_.point;
+    for (size_t i = anchor_.edge + 1; i < points.size(); ++i) {
+      left += fit::distance(previous, points[i]);
+      if (left > limits.goal_xy) {return false;}
+      previous = points[i];
+    }
+    return true;
+  }
+
   bool prepare(Pose pose, const Limits & limits, double width, const fit::Blocked & check,
     Velocity incoming = {})
   {
     window_ = limits.max_deviation;
     if (deviation(pose) > limits.max_deviation + 1e-9) {return false;}
-    if (plan_) {
-      const auto expected = done() ? end_ : plan_->at(next_).start;
-      if (fit::distance(expected, pose) < std::min(.0015, limits.xy) &&
-        std::abs(angle(expected.yaw - pose.yaw)) < std::min(.003, limits.yaw)) {return true;}
+    const bool moving = peak(incoming, width) > 0;
+    // Keep an executing pivot intact. Reassess the measured error at rest.
+    if (moving && orienting_ && plan_) {return true;}
+    if (!moving && !resume_translation_ && atFinalApproach(pose, limits)) {
+      const double turn = angle(legs_->back().points.back().yaw - pose.yaw);
+      auto pieces = std::make_shared<std::vector<fit::Piece>>();
+      if (check(pose)) {return false;}
+      if (std::abs(turn) > limits.goal_yaw) {
+        const fit::Curve pivot{{0, turn}};
+        if (!fit::clear(pose, pivot, check) ||
+          !fit::encode(pivot, pose, leg_, limits, width, *pieces)) {return false;}
+      }
+      orienting_ = true;
+      end_ = pose;
+      plan_ = pieces;
+      next_ = 0;
+      return true;
     }
+    if (orienting_) {
+      orienting_ = false;
+      invalidate();
+    }
+    if (reusable(pose, limits)) {return true;}
     auto plan = std::make_shared<std::vector<fit::Piece>>();
     // Distant geometry is provisional outside the rolling local costmap.
     // Always check the full execution horizon again before enqueueing.
@@ -404,11 +672,15 @@ public:
       const auto origin = start;
       if (i == leg_) {fit::blend(path, start, direction);}
       auto curve = fit::Fitter(path, direction, width, blocked).fit(start);
+      if (curve && progressed_ && !resume_translation_ && i == leg_ && finalLeg()) {
+        fit::easeFinish(*curve, reference, start, direction, limits, blocked);
+      }
       if (!curve || !fit::encode(*curve, start, i, limits, width, *plan,
         i + 1 == legs_->size(), entry)) {
         return false;
       }
-      fit::roundFit(*curve, reference, origin, limits, width, entry, blocked, begin, *plan, start);
+      fit::roundFit(*curve, reference, origin, limits, width, entry, blocked, begin, *plan, start,
+        i + 1 == legs_->size());
     }
     end_ = start;
     plan_ = plan;
@@ -429,6 +701,19 @@ public:
     return true;
   }
 
+  bool prepareSafe(Pose pose, const Limits & limits, double width, const fit::Blocked & check,
+    Velocity incoming, double horizon)
+  {
+    const bool reuse = reusable(pose, limits) && !orienting_;
+    if (!prepare(pose, limits, width, check, incoming)) {return false;}
+    if (safe(pose, horizon, check)) {return true;}
+    // A shifted fit can be too close to an obstacle even inside the deadband.
+    // Try the precise fit from the corrected pose before declaring blockage.
+    if (!reuse || orienting_) {return false;}
+    invalidate();
+    return prepare(pose, limits, width, check, incoming) && safe(pose, horizon, check);
+  }
+
   template<class Append>
   void trace(Append append) const
   {
@@ -442,6 +727,8 @@ public:
   Velocity take()
   {
     if (done()) {return {};}
+    progressed_ = true;
+    resume_translation_ = false;
     const auto & p = plan_->at(next_++);
     const auto & points = legs_->at(p.leg).points;
     if (leg_ != p.leg) {anchor_ = {0, points.front()};}

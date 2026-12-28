@@ -25,7 +25,8 @@ TEST(Panel, LoadsGateAndDiagnostics)
   }
   for (const auto * name : {"Near obstacle", "Speed limit", "Lookahead", "Centrifugal",
     "Linear", "Angular", "Waiting", "Cycle interval", "Controller", "TF", "Costmap wait",
-    "Simulation", "Publishing"})
+    "Simulation", "Publishing", "Scan age", "Static layer", "Obstacle layer", "Inflation layer",
+    "Forced refreshes", "Last refresh", "Last brake"})
   {
     EXPECT_TRUE(labels.contains(name)) << name;
   }
