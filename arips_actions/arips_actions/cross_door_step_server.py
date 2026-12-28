@@ -25,7 +25,7 @@ class CrossDoorStepServer(Node):
                 ('initial_align_angle_threshold_deg', 5.0),
                 ('initial_align_veclocity', 0.5),
                 ('alignment_p_factor', 3.0),
-                ('door_clearing_distance', 0.4),
+                ('door_clearing_distance', 0.43),
                 ('control_rate_hz', 20.0),
                 ('forward_speed', 0.08),
                 # Near the end the speed ramps down (ramp_gain * remaining distance) to
