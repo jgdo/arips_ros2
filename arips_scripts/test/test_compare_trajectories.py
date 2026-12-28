@@ -2,7 +2,7 @@ from copy import deepcopy
 import math
 from unittest.mock import Mock
 
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import TransformStamped, TwistStamped
 from nav_msgs.msg import Odometry
 import pytest
 import rclpy
@@ -202,3 +202,49 @@ def test_published_markers_transform_parent_history_into_child_frame(
     assert publisher.publish.call_count == 3
     assert (len(measured.points), len(commanded.points)) == counts
     assert measured.pose.orientation.w == 1.0
+
+
+def test_tf_path_is_published_in_map_without_odometry(monkeypatch):
+    with rclpy.init(args=['--ros-args', '-p', 'track_tf:=true']):
+        node = CompareTrajectories()
+        try:
+            publisher = Mock()
+            monkeypatch.setattr(node, '_markers', publisher)
+
+            node._sample_tf()
+            node._publish_markers()
+            publisher.publish.assert_not_called()
+
+            map_to_odom = TransformStamped()
+            map_to_odom.header.frame_id = 'map'
+            map_to_odom.child_frame_id = 'odom'
+            map_to_odom.transform.translation.x = 2.0
+            map_to_odom.transform.rotation.w = 1.0
+            node._tf_buffer.set_transform_static(map_to_odom, 'test')
+
+            odom_to_base = TransformStamped()
+            odom_to_base.header.frame_id = 'odom'
+            odom_to_base.child_frame_id = 'arips_wheel_center'
+            odom_to_base.transform.translation.y = 1.0
+            odom_to_base.transform.rotation.w = 1.0
+            node._tf_buffer.set_transform_static(odom_to_base, 'test')
+            node._sample_tf()
+
+            map_to_odom.transform.translation.x = 3.0
+            node._tf_buffer.set_transform_static(map_to_odom, 'test')
+            node._sample_tf()
+            node._publish_markers()
+
+            marker, = publisher.publish.call_args.args[0].markers
+            assert marker.header.frame_id == 'map'
+            assert marker.ns == 'tf'
+            assert marker.type == marker.LINE_STRIP
+            color = marker.color
+            assert (color.r, color.g, color.b, color.a) == (1.0, 1.0, 1.0, 1.0)
+            assert [(point.x, point.y) for point in marker.points] == [(2.0, 1.0), (3.0, 1.0)]
+
+            node._sample_tf()
+            node._publish_markers()
+            publisher.publish.assert_called_once()
+        finally:
+            node.destroy_node()

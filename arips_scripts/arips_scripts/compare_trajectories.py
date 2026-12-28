@@ -1,15 +1,17 @@
-"""Compare measured odometry with a planar integration of /cmd_vel."""
+"""Compare measured odometry, integrated /cmd_vel, and an optional map-frame TF path."""
 
 from collections import deque
 import math
 
 from geometry_msgs.msg import Point, Pose, Quaternion, TwistStamped
 from nav_msgs.msg import Odometry
-from rcl_interfaces.msg import SetParametersResult
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -17,6 +19,7 @@ MIN_POINT_SPACING = 0.02  # metres, measured from the last stored point
 POINT_POSITION_TOLERANCE = 1e-6  # metres
 MAX_POINT_AGE_NS = 100_000_000  # 100 ms
 INTEGRATION_PERIOD_SEC = 0.005
+TF_SAMPLE_PERIOD_SEC = 0.02
 NSEC_PER_SEC = 1_000_000_000
 CMD_VEL_DELAY_PARAM = 'cmd_vel_delay'
 
@@ -90,11 +93,20 @@ class CompareTrajectories(Node):
             raise ValueError('cmd_vel_timeout must be finite and positive')
         self._timeout_ns = round(timeout * NSEC_PER_SEC)
         self._delay_ns = delay_nanoseconds(self.declare_parameter(CMD_VEL_DELAY_PARAM, 0.05).value)
+        track_tf = self.declare_parameter(
+            'track_tf',
+            False,
+            ParameterDescriptor(
+                description='Record the map-frame trajectory of arips_wheel_center.',
+                read_only=True,
+            ),
+        ).value
 
         self._odom_frames = None
         self._measured = SampledPath()
         self._latest_odom = None
         self._commanded = SampledPath()
+        self._tf_path = SampledPath()
         self._commanded_pose = None
         self._last_update_ns = None
         self._command_until_ns = None
@@ -113,6 +125,10 @@ class CompareTrajectories(Node):
         self.create_subscription(TwistStamped, '/cmd_vel', self._on_command, 50)
         self.create_subscription(Odometry, '/odom', self._on_odom, qos_profile_sensor_data)
         self.create_timer(INTEGRATION_PERIOD_SEC, self._sample_commanded)
+        if track_tf:
+            self._tf_buffer = Buffer(node=self)
+            self._tf_listener = TransformListener(self._tf_buffer, self)
+            self.create_timer(TF_SAMPLE_PERIOD_SEC, self._sample_tf)
         self.create_timer(0.2, self._publish_markers)
 
     def _validate_parameters(self, parameters):
@@ -189,6 +205,16 @@ class CompareTrajectories(Node):
     def _sample_commanded(self):
         self._advance_commanded(self.get_clock().now().nanoseconds)
 
+    def _sample_tf(self):
+        try:
+            transform = self._tf_buffer.lookup_transform('map', 'arips_wheel_center', Time())
+        except TransformException:
+            return
+        position = transform.transform.translation
+        now_ns = self.get_clock().now().nanoseconds
+        if self._tf_path.append(position.x, position.y, now_ns):
+            self._dirty = True
+
     def _advance_commanded(self, now_ns):
         start_ns = self._last_update_ns
         self._last_update_ns = now_ns
@@ -231,25 +257,38 @@ class CompareTrajectories(Node):
         # An odometry source may stop publishing before its final sample is eligible.
         self._record_measured_point(self.get_clock().now().nanoseconds)
         odom = self._latest_odom
-        if not self._dirty or odom is None:
+        if not self._dirty:
             return
         markers = MarkerArray()
-        for name, points, width, height, rgb in (
-            ('measured', self._measured.points, 0.01, 0.0, (0.0, 0.7, 1.0)),
-            ('commanded', self._commanded.points, 0.01, 0.001, (1.0, 0.55, 0.0)),
-        ):
+        if odom is not None:
+            for name, points, height, rgb in (
+                ('measured', self._measured.points, 0.0, (0.0, 0.7, 1.0)),
+                ('commanded', self._commanded.points, 0.001, (1.0, 0.55, 0.0)),
+            ):
+                marker = Marker()
+                marker.header.frame_id = odom.child_frame_id
+                marker.header.stamp = odom.header.stamp
+                marker.ns = name
+                marker.type = Marker.LINE_STRIP
+                marker.action = Marker.ADD
+                # Keep the history in the parent frame; transform it as a single marker.
+                marker.pose = marker_pose_in_child(odom.pose.pose, height)
+                marker.scale.x = 0.01
+                marker.color.r, marker.color.g, marker.color.b = rgb
+                marker.color.a = 1.0
+                marker.points = points
+                markers.markers.append(marker)
+        if self._tf_path.points:
             marker = Marker()
-            marker.header.frame_id = odom.child_frame_id
-            marker.header.stamp = odom.header.stamp
-            marker.ns = name
+            marker.header.frame_id = 'map'
+            marker.ns = 'tf'
             marker.type = Marker.LINE_STRIP
             marker.action = Marker.ADD
-            # Keep the history in the parent frame; transform it as a single marker.
-            marker.pose = marker_pose_in_child(odom.pose.pose, height)
-            marker.scale.x = width
-            marker.color.r, marker.color.g, marker.color.b = rgb
-            marker.color.a = 1.0
-            marker.points = points
+            marker.pose.orientation.w = 1.0
+            marker.pose.position.z = 0.002
+            marker.scale.x = 0.01
+            marker.color.r = marker.color.g = marker.color.b = marker.color.a = 1.0
+            marker.points = self._tf_path.points
             markers.markers.append(marker)
         self._markers.publish(markers)
         self._dirty = False
