@@ -101,16 +101,16 @@ class GetDoorGraspingApproachPoseNode(Node):
                 ('map_frame', 'map'),
                 ('base_frame', 'base_link'),
                 # Perpendicular distance of the approach position from the door line.
-                # 0.25 works with the 2.5 cm costmaps; at the old 5 cm resolution the octagon
-                # footprint (0.43 m wide) touched the door frame cells and the pose was unreachable.
-                ('door_dist', 0.25),
+                # The lidar can see the real leaf more than 0.1 m in front of this line. At 0.25
+                # only 5 to 10 mm were left between the footprint and the leaf in the costmap.
+                ('door_dist', 0.27),
                 # Distance from the pivot along the door line (towards the extent point).
-                ('pivot_dist', 0.93),
+                ('pivot_dist', 0.9),
                 # Same for the push side (the door opens away from the robot). There the robot
                 # faces the door straight on and stands closer to the pivot, since the arm reaches
                 # the handle on its right side (0.57 from the lu semantic pivot = 0.54 m from the
                 # real hinge).
-                ('push_door_dist', 0.24),
+                ('push_door_dist', 0.26),
                 ('push_pivot_dist', 0.57),
                 ('tf_timeout_s', 0.5),
                 ('pose_topic', 'door_grasping_approach_pose'),

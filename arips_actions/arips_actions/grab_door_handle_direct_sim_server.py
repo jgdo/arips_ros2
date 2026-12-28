@@ -143,7 +143,7 @@ class GrabDoorHandleDirectSimServer(Node):
                 # Door gripper joint position for the pre-grab pose [deg]
                 ('pre_grab_gripper_rotation_deg', 0.0),
                 # Final door gripper joint position after the forward move [deg]
-                ('gripper_rotation_deg', 40.0),
+                ('gripper_rotation_deg', 43.0),
                 ('execute_trajectory_action', '/execute_trajectory'),
                 ('ik_timeout_s', 1.0),
                 ('ik_avoid_collisions', False),

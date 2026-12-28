@@ -13,7 +13,8 @@ slam_toolbox:
     odom_frame: odom
     map_frame: map
     base_frame: arips_wheel_center
-    scan_topic: /dscan
+    # /dscan with points near door pivots removed (door_laser_filter)
+    scan_topic: /scan_filtered_semantic
     mode: localization
 
     # map to load for localization
