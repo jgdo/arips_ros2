@@ -173,6 +173,57 @@
       </link>
     </model>
 
+    <!-- Second object for the grasping tests, prompt "red black screwdriver": 10 cm long, lying on the
+         table 25 cm from the cube, tip along +x. The visual is the CAD mesh, the collision the same
+         box and cylinders as primitives. -->
+    <model name="screwdriver">
+      <pose>-0.30 -0.87 0.765 0 0 -2.12</pose>
+      <link name="link">
+        <inertial>
+          <pose>-0.023 0 0 0 0 0</pose>
+          <mass>0.02</mass>
+          <inertia>
+            <ixx>2.4e-06</ixx><iyy>8e-06</iyy><izz>8e-06</izz>
+            <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+          </inertia>
+        </inertial>
+        <collision name="handle_collision">
+          <pose>-0.035 0 0 0 0 0</pose>
+          <geometry>
+            <box><size>0.03 0.03 0.03</size></box>
+          </geometry>
+          <!-- High friction like the cube -->
+          <surface><friction><ode><mu>1000</mu><mu2>1000</mu2></ode></friction></surface>
+        </collision>
+        <collision name="grip_collision">
+          <pose>-0.006 0 0 0 1.570796 0</pose>
+          <geometry>
+            <cylinder><radius>0.011</radius><length>0.028</length></cylinder>
+          </geometry>
+          <surface><friction><ode><mu>1000</mu><mu2>1000</mu2></ode></friction></surface>
+        </collision>
+        <collision name="shaft_collision">
+          <pose>0.0205 0 0 0 1.570796 0</pose>
+          <geometry>
+            <cylinder><radius>0.006</radius><length>0.025</length></cylinder>
+          </geometry>
+          <surface><friction><ode><mu>1000</mu><mu2>1000</mu2></ode></friction></surface>
+        </collision>
+        <collision name="tip_collision">
+          <pose>0.0415 0 0 0 1.570796 0</pose>
+          <geometry>
+            <cylinder><radius>0.003</radius><length>0.017</length></cylinder>
+          </geometry>
+          <surface><friction><ode><mu>1000</mu><mu2>1000</mu2></ode></friction></surface>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <mesh><uri>package://arips_gazebo/media/Screwdriver-compact.glb</uri></mesh>
+          </geometry>
+        </visual>
+      </link>
+    </model>
+
     <!-- Door with frame in the doorway of lu.stl (wall y 2.0..2.35), from the CAD exports
          door_solid_frame.glb and door_solid_door.glb (both share the CAD coordinates:
          x thickness with the handle on +x; frame y -0.062..0.916, leaf y 0..0.854, hinge
