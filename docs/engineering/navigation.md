@@ -273,9 +273,15 @@ still read `/dscan`.
   an incremental build can leave a Python module that fails to import with
   `undefined symbol`. Delete the `build` and `install` folders of that package
   on every machine and build it again.
-- **Pull side in Gazebo.** The simulated gripper can slip off the handle, so the
-  leaf stays closed. This also happens with the earlier MPPI navigation and
-  does not point to a navigation problem.
+- **Door handle in Gazebo.** If the simulated gripper slips off the handle and
+  the leaf stays closed, compare the `door_gripper` height in TF with the
+  spindle height (1.0445 m). `GRIPPER_OFFSET_IN_LINK_3` in the
+  [direct sim server](../../arips_actions/arips_actions/grab_door_handle_direct_sim_server.py)
+  is 3 cm off the URDF, but the real robot's keypoint server shares it and its
+  offsets are tuned with it. Correct the simulation only through the parameters
+  in the [launch file](../../arips_actions/launch/arips_actions.launch.py).
+  The simulated lever is rigid: turning the gripper by the real robot's 43
+  degrees jams it, and the pull stalls at about 53 degrees of door angle.
 - **Late TF.** In a hardware comparison, a 25 Hz controller missed seven
   deadlines in two goals while waiting for `map` to `odom`. With SLAM Toolbox's
   `restamp_tf` set to true, `transform_publish_period` to 0.015 s and

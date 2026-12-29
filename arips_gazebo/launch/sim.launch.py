@@ -26,8 +26,8 @@ SUPPRESSED_GAZEBO_OUTPUT = (
 
 # Spawn pose (x, y, yaw) per world, used for the x/y/yaw arguments that are not given
 DEFAULT_SPAWN_POSES = {
-    # Origin of the original SLAM map (lu_5_okt_2026_lyrical, same frame as the lu world)
-    'lu': (0.0, 0.0, 0.0),
+    # Center of the office. The map origin is only 0.25 m from a wall, too close to navigate.
+    'lu': (-1.3, 0.0, 0.0),
 }
 
 

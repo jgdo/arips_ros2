@@ -82,7 +82,13 @@ def generate_launch_description():
         server('get_door_grasping_approach_pose'),
         server('grab_door_handle_server', when(no_policy_real)),
         # The handle position of the Gazebo lu door is known in the map frame.
-        server('grab_door_handle_direct_sim_server', when(no_policy_sim), [{'map_frame': 'map'}]),
+        # Sim-only values; the defaults in the code are shared with the real robot's keypoint server.
+        server('grab_door_handle_direct_sim_server', when(no_policy_sim), [{
+            'map_frame': 'map',
+            # The gripper sits 3 cm lower on link_3 in the URDF than GRIPPER_OFFSET_IN_LINK_3.
+            'door_z_offset': 0.03,
+            # The sim lever does not turn: the real robot's 43 deg jams the gripper on it.
+            'gripper_rotation_deg': 9.5}]),
         server('grab_door_handle_keypoint_server', when(keypoints)),
         Node(
             package='arips_keypoint_detection',
