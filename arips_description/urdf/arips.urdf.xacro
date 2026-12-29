@@ -12,6 +12,11 @@
     <!-- Effort limit of the arm joints 2-4 [Nm]. Gazebo uses it as the force limit that holds
          the joints in place; the sim raises it (see arips_gazebo/urdf/arips_sim.urdf.xacro). -->
     <xacro:arg name="arm_joint_effort" default="1" />
+    <!-- Same for the fingers of the claw. The mimicking one has a limit in the sim only. -->
+    <xacro:arg name="claw_joint_effort" default="1" />
+    <xacro:arg name="claw_mimic_joint_effort" default="1" />
+    <!-- Same for the slider [N], the sim raises it -->
+    <xacro:arg name="slider_joint_effort" default="1" />
 
     <xacro:include filename="$(find arips_description)/urdf/arips_onshape.urdf.xacro" />
     <xacro:include filename="$(find arips_description)/urdf/arips.ros2_control.xacro" />

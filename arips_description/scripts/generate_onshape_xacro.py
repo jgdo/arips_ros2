@@ -4,6 +4,7 @@
 The raw export is used as is (it is replaced on every export). This script applies the
 changes Onshape cannot export:
 - removes the "root" link and "fixed_node_to_root_joint" Onshape sometimes adds
+- renames links, including their mesh files
 - adds collision elements (copies of the visuals)
 - adds mimic tags
 - makes some values configurable through xacro args
@@ -20,11 +21,22 @@ XACRO_NS = 'http://www.ros.org/wiki/xacro'
 REMOVED_LINKS = ['root']
 REMOVED_JOINTS = ['fixed_node_to_root_joint']
 
+# exported name: name used in the SRDF, the hand-written URDF and for the mesh file
+RENAMED_LINKS = {'kinect_mount': 'kinect_link'}
+
 # Gazebo drives with its own wheel joints, so the fixed wheel meshes must not touch the floor
 NO_SIM_COLLISION_LINKS = ['left_wheel', 'right_wheel']
 
 # Gazebo uses the effort limit as the force that holds the joint in place, the sim raises it
 ARM_EFFORT_JOINTS = ['joint_2', 'joint_3', 'joint_4']
+
+# Same for the slider that carries the arm
+SLIDER_JOINT = 'joint_slider'
+
+# Same for the claw: the sim lowers it, so that the fingers stop at an object. The mimicking
+# finger is exported without a limit, which means unlimited force in Gazebo.
+CLAW_JOINT = 'joint_claw_active'
+CLAW_MIMIC_JOINT = 'joint_claw_passive'
 
 # mimic joint: (mimicked joint, multiplier, offset)
 MIMIC_JOINTS = {
@@ -34,6 +46,9 @@ MIMIC_JOINTS = {
 XACRO_ARGS = [
     ('sim', 'false'),
     ('arm_joint_effort', '1'),
+    ('claw_joint_effort', '1'),
+    ('claw_mimic_joint_effort', '1'),
+    ('slider_joint_effort', '1'),
 ]
 
 
@@ -42,6 +57,17 @@ def find_named(root, tag, name):
     if element is None:
         raise RuntimeError(f"Onshape export has no {tag} named '{name}'")
     return element
+
+
+def rename_links(root):
+    for old, new in RENAMED_LINKS.items():
+        for element in root.findall(f"link[@name='{old}']"):
+            element.set('name', new)
+            for mesh in element.iter('mesh'):
+                mesh.set('filename', mesh.get('filename').replace(f'/{old}.stl', f'/{new}.stl'))
+        for tag in ('parent', 'child'):
+            for element in root.findall(f"joint/{tag}[@link='{old}']"):
+                element.set('link', new)
 
 
 def add_collisions(root):
@@ -73,10 +99,21 @@ def generate(raw_path, output_path):
         if element is not None:
             root.remove(element)
 
+    rename_links(root)
     add_collisions(root)
 
     for name in ARM_EFFORT_JOINTS:
         find_named(root, 'joint', name).find('limit').set('effort', '$(arg arm_joint_effort)')
+
+    find_named(root, 'joint', SLIDER_JOINT).find('limit').set(
+        'effort', '$(arg slider_joint_effort)')
+
+    claw_limit = find_named(root, 'joint', CLAW_JOINT).find('limit')
+    claw_limit.set('effort', '$(arg claw_joint_effort)')
+    sim_only = ET.SubElement(find_named(root, 'joint', CLAW_MIMIC_JOINT), f'{{{XACRO_NS}}}if',
+                             value='$(arg sim)')
+    ET.SubElement(sim_only, 'limit', effort='$(arg claw_mimic_joint_effort)',
+                  velocity=claw_limit.get('velocity'))
 
     # The sim widens this limit, by default it stays as exported
     kinect_limit = find_named(root, 'joint', 'kinect_joint').find('limit')

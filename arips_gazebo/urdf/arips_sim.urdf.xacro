@@ -8,6 +8,14 @@
          crossing the door with the arm held out (door_push_hold), so the arm did not hold the
          leaf away from the body and MoveIt rejected the out-of-bounds start state afterwards. -->
     <xacro:arg name="arm_joint_effort" default="10" />
+    <!-- The real slider is a screw drive that no load pushes down. With the exported 1 N it sank
+         under the weight of the fingers. -->
+    <xacro:arg name="slider_joint_effort" default="500" />
+    <!-- Low grip force, about 1 N at the fingertips, so that the fingers stop at an object. More
+         force squeezed a 4 cm cube out of the claw. Without a limit the mimicking finger goes
+         through the object. -->
+    <xacro:arg name="claw_joint_effort" default="0.1" />
+    <xacro:arg name="claw_mimic_joint_effort" default="0.1" />
     <!-- Slightly beyond the real limit of -1.5708 (straight down). In Gazebo the joint ignores all
          further commands once it has reached its limit, and the Kinect has to look straight down. -->
     <xacro:arg name="kinect_lower_limit" default="-1.62" />
@@ -126,6 +134,35 @@
         <mu1>1000.0</mu1>
         <mu2>1000.0</mu2>
     </gazebo>
+
+    <!-- The real fingers have a more complex shape that holds objects well. The simulated ones are
+         plain wedges, so friction has to do it. The object needs it too, the lower value counts. -->
+    <!-- 50 g instead of the 0.02 g of the Onshape export: the lighter a link, the softer its contacts
+         in DART, and the fingers slowly sank into the object until it dropped. -->
+    <xacro:property name="finger_mass" value="0.05" />
+    <xacro:macro name="claw_finger" params="name x">
+        <link name="${name}_ballast">
+            <inertial>
+                <mass value="${finger_mass}" />
+                <origin xyz="0 0 0" rpy="0 0 0" />
+                <!-- box of 25 x 12 x 87 mm -->
+                <inertia ixx="${finger_mass * (0.012**2 + 0.087**2) / 12}" ixy="0" ixz="0"
+                         iyy="${finger_mass * (0.025**2 + 0.087**2) / 12}" iyz="0"
+                         izz="${finger_mass * (0.025**2 + 0.012**2) / 12}" />
+            </inertial>
+        </link>
+        <joint name="${name}_ballast_joint" type="fixed">
+            <origin xyz="${x} 0.02665 -0.034" rpy="0 0 0" />
+            <parent link="${name}" />
+            <child link="${name}_ballast" />
+        </joint>
+        <gazebo reference="${name}">
+            <mu1>1000.0</mu1>
+            <mu2>1000.0</mu2>
+        </gazebo>
+    </xacro:macro>
+    <xacro:claw_finger name="claw_active" x="0.002" />
+    <xacro:claw_finger name="claw_passive" x="-0.002" />
 
     <gazebo reference="laser_frame">
         <sensor name="lidar" type="gpu_lidar">

@@ -92,3 +92,14 @@
 - **Arm motion between the folded and the first stereo pose.** In Gazebo the claw stayed at least
   11 cm above the table and 8 cm from a 4 cm cube, in both directions. MoveIt does not know
   the table or objects on it, so nothing guarantees this for taller objects.
+- **Gripping in Gazebo needs weak but not weightless fingers.** All values are in
+  [arips_sim.urdf.xacro](../../arips_gazebo/urdf/arips_sim.urdf.xacro), the real robot's URDF does
+  not change:
+  - A joint without an effort limit has unlimited force. The mimicking finger went through the cube.
+    More than 0.1 Nm on the driven finger, or a stronger mimicking one, often squeezed the cube out.
+  - DART makes contacts softer the lighter a link is. The exported fingers weigh 0.02 g and sank into
+    the cube until it dropped, so each gets 50 g of ballast.
+  - That weight pulled the slider down, whose exported limit is 1 N. The real one is a screw drive that
+    cannot be pushed down, so the simulated one gets 500 N.
+  - Both fingers only have a force limit and no mechanical coupling (DART has no mimic constraint), so
+    they swing sideways together and the cube wobbles. This is accepted.

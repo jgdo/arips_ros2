@@ -77,7 +77,9 @@ ros2 service call /component_manager/start_component \
 `show_markers.py` shows the table edges and the dock pose in the Gazebo window too. **5 First
 stereo pose** and **Move to pre-grasp** need MoveIt. The simulated wrist camera has the
 calibration of the real one, without lens distortion. Wrist matching and stereo are tested in
-simulation with the green cube on a textured table; **Pick** is not.
+simulation with the green cube on a textured table. **Pick** works there too, but the simulated
+grip is weak: the cube wobbles and sometimes drops. It grasps 3 mm lower than on the real robot
+(`pick_depth` in `grasping.launch.py`).
 
 ## UI workflow
 
@@ -186,7 +188,9 @@ to hold its measured position. The button does not stop motions started by other
   `pregrasp_offset` (`0.10`),
   `pregrasp_min_offset` (`0.05`), `pregrasp_yaw`,
   `search_tilt` (`-0.785`, Kinect tilt of **Search view** in rad),
-  `stereo_offset`, `claw_open`, `claw_closed`, and camera/MoveIt topic names.
+  `stereo_offset`, `claw_open`, `claw_closed`,
+  `pick_approach` (`0.03`) and `pick_depth` (`0.01`; tool height in m above and below the pick
+  pose), and camera/MoveIt topic names.
   **1 Find table** reads the depth camera's own view: `table_source` is `cloud` (default;
   organized cloud on `table_cloud_topic`, `/kinect/points2`) or `depth` (undistorted depth
   image on `table_depth_topic` with `table_info_topic`, used in Gazebo). The edges are

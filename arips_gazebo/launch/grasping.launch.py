@@ -46,6 +46,9 @@ def generate_launch_description():
                 'kinect_info_topic': '/kinect/depth/camera_info',
                 # No /kinect/points2 either, the depth image has no lens distortion
                 'table_source': 'depth',
+                # 3 mm lower than on the real robot (0.01), the simulated fingers otherwise
+                # hold only the top of a 4 cm cube
+                'pick_depth': 0.013,
             }],
             output='screen',
         ),

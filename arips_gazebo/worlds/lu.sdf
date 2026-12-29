@@ -140,9 +140,9 @@
       <pose>-0.305 -0.62 0.77 0 0 0</pose>
       <link name="link">
         <inertial>
-          <mass>0.05</mass>
+          <mass>0.01</mass>
           <inertia>
-            <ixx>1.333e-5</ixx><iyy>1.333e-5</iyy><izz>1.333e-5</izz>
+            <ixx>2.67e-06</ixx><iyy>2.67e-06</iyy><izz>2.67e-06</izz>
             <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
           </inertia>
         </inertial>
@@ -150,6 +150,8 @@
           <geometry>
             <box><size>0.04 0.04 0.04</size></box>
           </geometry>
+          <!-- High friction like the claw's fingers, Gazebo takes the lower of the two -->
+          <surface><friction><ode><mu>1000</mu><mu2>1000</mu2></ode></friction></surface>
         </collision>
         <!-- Same box as the collision, see scripts/generate_textures.py for the texture -->
         <visual name="visual">
