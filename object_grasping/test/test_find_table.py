@@ -61,6 +61,9 @@ class FakeNode:
     def publish_targets(self, *args):
         pass
 
+    def base_in_map(self, stamp=None):
+        raise RosError('No transform map -> base_link')
+
     def publish_table(self, table):
         self.tables.append(table)
 

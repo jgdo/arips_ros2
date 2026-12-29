@@ -61,13 +61,16 @@ class ShowMarkers(Node):
         self.send(texts)
 
     def send(self, texts):
-        reply = subprocess.run(
-            ['gz', 'service', '-s', '/marker_array', '--reqtype', 'gz.msgs.Marker_V',
-             '--reptype', 'gz.msgs.Boolean', '--timeout', '3000', '--req', ' '.join(texts)],
-            capture_output=True, text=True)
-        if 'data: true' not in reply.stdout:
-            self.get_logger().warning(f'Gazebo did not take the markers (GUI not running?): '
-                                      f'{reply.stdout.strip()} {reply.stderr.strip()}')
+        # A call sometimes times out. Every message begins with DELETE_ALL, so repeat it.
+        for _ in range(3):
+            reply = subprocess.run(
+                ['gz', 'service', '-s', '/marker_array', '--reqtype', 'gz.msgs.Marker_V',
+                 '--reptype', 'gz.msgs.Boolean', '--timeout', '1500', '--req', ' '.join(texts)],
+                capture_output=True, text=True)
+            if 'data: true' in reply.stdout:
+                return
+        self.get_logger().warning(f'Gazebo did not take the markers (GUI not running?): '
+                                  f'{reply.stdout.strip()} {reply.stderr.strip()}')
 
 
 def main():

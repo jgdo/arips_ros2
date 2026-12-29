@@ -65,9 +65,17 @@ ros2 run arips_gazebo sample_grasp_poses.py --go 0   # teleport the robot to pos
 ```
 
 Then click **Search view**, enter `green cube`, click **Detect** and then **1 Find table**.
-This needs neither Nav2 nor MoveIt. `show_markers.py` shows the table edges in the Gazebo
-window too. The simulated robot has no wrist camera, so the steps after the detection do
-not work there.
+Until here neither Nav2 nor MoveIt is needed.
+**2 Dock pose** needs the costmap of the component `full_navigation`:
+
+```bash
+ros2 service call /component_manager/start_component \
+    component_manager_msgs/srv/StartComponent "{name: full_navigation}"
+```
+
+`show_markers.py` shows the table edges and the dock pose in the Gazebo window too. The
+simulated robot has no wrist camera, so **Move to pre-grasp** and the steps after it do not
+work there.
 
 ## UI workflow
 
@@ -86,6 +94,17 @@ not work there.
    not fully seen; the thick line is the free edge nearest to the object. The status line
    gives the height, the visible size and the distance from the object to that edge.
    Nothing moves. If the object has moved since the detection, detect again.
+
+   Click **2 Dock pose** to choose the robot pose at the table. It needs a map position and
+   Nav2's global costmap, and also moves nothing. It takes the free edge closest to the
+   object that the arm reaches and where the robot fits, and gives the reason for each edge
+   it does not use. The robot faces the edge with the object in front of it, or a little beside
+   it near a corner. There are two kinds:
+   - *Dock* (blue): the object is 0.08 to 0.20 m behind the edge. The robot front goes to the edge.
+   - *Stand-off* (orange): the object is closer to the edge. The robot stops with the object
+     0.12 m in front of it, so a gap to the table remains.
+
+   If the robot has moved since **1 Find table**, detect the object again.
 3. Click **Move to pre-grasp** to capture the two `xyz_stereo` wrist views,
    match the object in the wrist image via `/match_correspondence`, predict a
    grasp and compute the 3D `/object_grasping/pick_pose`. If the requested
@@ -147,6 +166,11 @@ to hold its measured position. The button does not stop motions started by other
   organized cloud on `table_cloud_topic`, `/kinect/points2`) or `depth` (undistorted depth
   image on `table_depth_topic` with `table_info_topic`, used in Gazebo). The edges are
   published on `~/table_markers` in `base_link`.
+  **2 Dock pose** uses `dock_min_edge_distance` (`0.08`), `standoff_object_distance` (`0.12`),
+  `max_edge_distance` (`0.20`), `footprint` (as in `nav2.yaml`), `map_frame`, `costmap_service`
+  and `costmap_footprint_topic`. A larger change of the map pose than `max_moved_distance`
+  (`0.02`) or `max_moved_angle` (2 deg) counts as moved. The result is on `~/dock_pose`, the pose
+  of `arips_wheel_center` in the map, and in `~/table_markers`.
 
 ## Tests
 

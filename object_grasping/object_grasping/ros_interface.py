@@ -4,6 +4,7 @@ All blocking methods (grab_depth, lookup, move_*, capture_wrist) are meant to be
 worker thread while the node is spun by an executor in another thread.
 """
 
+import json
 import math
 import threading
 import time
@@ -15,10 +16,11 @@ import numpy as np
 from action_msgs.msg import GoalStatus
 from arips_object_grasping_msgs.srv import DetectObject, MatchCorrespondence
 from cv_bridge import CvBridge
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PolygonStamped, PoseStamped
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
 from moveit_msgs.srv import GetPositionIK, GetStateValidity
+from nav2_msgs.srv import GetCostmap
 from rcl_interfaces.msg import ParameterType
 from rcl_interfaces.srv import GetParameters
 from rclpy.action import ActionClient
@@ -39,7 +41,7 @@ from object_grasping.msg_utils import (
     cloud_msg_to_point_image, image_msg_to_mask, mask_to_image_msg, rgb_to_image_msg)
 from object_grasping.scara_ik import ScaraKinematics, elbow_sign_of
 from object_grasping.segmentation import Segmentation
-from object_grasping.table import FREE, depth_to_point_image
+from object_grasping.table import FREE, Costmap, depth_to_point_image
 
 
 class RosError(Exception):
@@ -212,6 +214,25 @@ class GraspNode(Node):
             ('pick_depth', 0.01),
             ('base_frame', 'base_link'),
             ('tool_frame', 'tool0'),
+            ('map_frame', 'map'),
+            # Robot outline around the frame of navigation goals (arips_wheel_center), without
+            # padding, as in the global costmap of nav2.yaml
+            ('footprint', '[[0.094, -0.087], [0.094, 0.087], [-0.029, 0.210], [-0.203, 0.210], '
+                          '[-0.326, 0.087], [-0.326, -0.087], [-0.203, -0.210], '
+                          '[-0.029, -0.210]]'),
+            ('costmap_service', '/global_costmap/get_costmap'),
+            # published with every costmap update
+            ('costmap_footprint_topic', '/global_costmap/published_footprint'),
+            ('costmap_timeout_s', 3.0),
+            # Object to table edge. From dock_min_edge_distance on, the robot front goes to the
+            # edge. For a closer object the robot stops with it standoff_object_distance in
+            # front of the robot. The arm reaches both stereo poses from 0.035 to 0.245 m.
+            ('dock_min_edge_distance', 0.08),
+            ('standoff_object_distance', 0.12),
+            ('max_edge_distance', 0.20),
+            # larger changes of the map pose since Find table need a new detection
+            ('max_moved_distance', 0.02),
+            ('max_moved_angle', math.radians(2.0)),
             ('move_group_action', '/move_action'),
             ('move_group_node', '/move_group'),
             ('compute_ik_service', '/compute_ik'),
@@ -319,7 +340,10 @@ class GraspNode(Node):
         self.table_pub = self.create_publisher(
             MarkerArray, '~/table_markers',
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.dock_pub = self.create_publisher(PoseStamped, '~/dock_pose', 1)
         self.publish_table(None)
+        self._costmap_client = self.create_client(
+            GetCostmap, self.p('costmap_service'), callback_group=self._cb)
         self._stereo_clients = [
             self.create_client(Empty, self.p(name), callback_group=self._cb)
             for name in ('stereo_first_service', 'stereo_second_service')]
@@ -444,20 +468,20 @@ class GraspNode(Node):
             raise RosError(str(error)) from error
         raise RosError(f'Unknown table_source "{source}", use "cloud" or "depth"')
 
-    def _grab(self, message_type, topic):
-        """Subscribe to a camera topic until one message arrives."""
+    def _grab(self, message_type, topic, accept=lambda msg: True, timeout_s=None):
+        """Subscribe to a topic until one accepted message arrives."""
         received = threading.Event()
         holder = {}
 
         def on_message(msg):
-            if not received.is_set():
+            if not received.is_set() and accept(msg):
                 holder['msg'] = msg
                 received.set()
 
         sub = self.create_subscription(message_type, topic, on_message,
                                        qos_profile_sensor_data, callback_group=self._cb)
         try:
-            if not received.wait(self.p('depth_timeout_s')):
+            if not received.wait(timeout_s or self.p('depth_timeout_s')):
                 raise RosError(f'No {message_type.__name__} on {topic}')
         finally:
             self.destroy_subscription(sub)
@@ -478,6 +502,47 @@ class GraspNode(Node):
                 raise RosError(f'No transform {target} -> {source}: {error}')
         t, q = tf.transform.translation, tf.transform.rotation
         return quaternion_to_matrix(q.x, q.y, q.z, q.w), np.array([t.x, t.y, t.z])
+
+    def base_in_map(self, stamp=None):
+        """(R, t) of the base frame in the map at exactly this time, by default now."""
+        stamp = Time.from_msg(stamp) if stamp else self.get_clock().now()
+        target, source = self.p('map_frame'), self.p('base_frame')
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                target, source, stamp, timeout=Duration(seconds=self.p('tf_timeout_s')))
+        except TransformException as error:
+            raise RosError(f'No transform {target} -> {source}: {error}') from error
+        t, q = tf.transform.translation, tf.transform.rotation
+        return quaternion_to_matrix(q.x, q.y, q.z, q.w), np.array([t.x, t.y, t.z])
+
+    def footprint(self):
+        return np.array(json.loads(self.p('footprint')), dtype=np.float64)
+
+    def grab_costmap(self):
+        """The global costmap of Nav2 (map and current obstacles), updated after this call.
+
+        From the service, because the latched topic holds an old map without its updates.
+        """
+        timeout = self.p('costmap_timeout_s')
+        if not self._costmap_client.wait_for_service(timeout_sec=timeout):
+            raise RosError(f'No costmap: {self.p("costmap_service")} is not available. '
+                           'Is the navigation running?')
+        now = self.get_clock().now()
+        try:
+            self._grab(PolygonStamped, self.p('costmap_footprint_topic'),
+                       lambda msg: Time.from_msg(msg.header.stamp) >= now, timeout)
+        except RosError as error:
+            raise RosError(f'The costmap is outdated, it had no update for {timeout:.0f} s. '
+                           'Is the navigation active?') from error
+        future = self._costmap_client.call_async(GetCostmap.Request())
+        self._wait(future, timeout, 'reading the costmap')
+        costmap = future.result().map
+        if costmap.header.frame_id != self.p('map_frame'):
+            raise RosError(f'The costmap is in the frame "{costmap.header.frame_id}" instead of '
+                           f'"{self.p("map_frame")}"')
+        info = costmap.metadata
+        return Costmap(np.asarray(costmap.data, dtype=np.uint8).reshape(info.size_y, info.size_x),
+                       info.resolution, (info.origin.position.x, info.origin.position.y))
 
     def capture_wrist(self, after):
         frame = self.wrist.wait_received_after(after, self.p('wrist_timeout_s'))
@@ -576,9 +641,9 @@ class GraspNode(Node):
     def publish_pick(self, position, yaw):
         self.pick_pub.publish(self.tool_pose(position, yaw))
 
-    def publish_table(self, table):
-        """Show the table edges: free ones green, others red, the closest free one thick.
-        None removes the markers."""
+    def publish_table(self, table, dock=None):
+        """Show the table edges: free ones green, others red, the closest free one thick; and
+        the robot outline at the edge: blue docked, orange with a gap. None removes all."""
         markers = [Marker(action=Marker.DELETEALL)]
         for i, edge in enumerate(table.edges if table is not None else []):
             marker = Marker(ns='table_edges', id=i, type=Marker.CUBE, action=Marker.ADD)
@@ -593,6 +658,25 @@ class GraspNode(Node):
             markers.append(marker)
         for marker in markers:
             marker.header.frame_id = self.p('base_frame')
+        if dock is not None:
+            for i, (start, end) in enumerate(dock.lines(self.footprint())):
+                marker = Marker(ns='dock_pose', id=i, type=Marker.CUBE, action=Marker.ADD)
+                marker.header.frame_id = self.p('map_frame')
+                (x, y), along = (start + end) / 2, end - start
+                yaw = math.atan2(along[1], along[0])
+                marker.pose = self._pose(
+                    (x, y, 0.01), (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))).pose
+                marker.scale.x = float(np.linalg.norm(along))
+                marker.scale.y = marker.scale.z = 0.02
+                color = marker.color
+                color.r, color.g, color.b = (0.0, 0.6, 1.0) if dock.docked else (1.0, 0.5, 0.0)
+                color.a = 1.0
+                markers.append(marker)
+            pose = self._pose((dock.x, dock.y, 0.0),
+                              (0.0, 0.0, math.sin(dock.yaw / 2.0), math.cos(dock.yaw / 2.0)))
+            pose.header.frame_id = self.p('map_frame')
+            self.dock_pub.publish(pose)
+        for marker in markers:
             marker.header.stamp = self.get_clock().now().to_msg()
         self.table_pub.publish(MarkerArray(markers=markers))
 

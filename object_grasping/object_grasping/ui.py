@@ -68,6 +68,46 @@ def draw_table(image, table, rotation, translation, K):
     return out, not visible.all()
 
 
+def draw_dock(image, dock, footprint, rotation, translation, K):
+    """Draw the robot outline at the dock pose on the floor (z = 0) into a copy of the image:
+    blue docked, orange with a gap to the edge. The camera pose is in the frame of the dock pose.
+    Returns (image, whether the outline is visible)."""
+    out = image.copy()
+    h, w = image.shape[:2]
+    color = (0, 200, 255) if dock.docked else (255, 160, 0)
+    visible = False
+
+    def project(ends):
+        return project_line(np.column_stack((ends, (0.0, 0.0))), rotation, translation, K)
+
+    for ends in dock.lines(footprint):
+        for line in project(ends):
+            visible |= bool(((line >= 0) & (line <= (w - 1, h - 1))).all(axis=1).any())
+            pixels = np.clip(line * 8, -2 ** 28, 2 ** 28).round().astype(np.int32)
+            cv2.polylines(out, [pixels], False, color, 3, cv2.LINE_AA, 3)
+    label = 'dock' if dock.docked else f'gap {dock.gap:.2f} m'
+    scale = h / 720
+    for line in project(np.repeat(dock.place([(-0.116, 0.0)]), 2, axis=0)):
+        u = int(np.clip(line[0, 0] - 60 * scale, 0, w - 190 * scale))
+        v = int(np.clip(line[0, 1] + 45 * scale, 30 * scale, h - 15 * scale))
+        for text_color, width in (((0, 0, 0), 5), (color, 2)):
+            cv2.putText(out, label, (u, v),
+                        cv2.FONT_HERSHEY_SIMPLEX, scale, text_color, width, cv2.LINE_AA)
+    return out, visible
+
+
+def describe_dock(dock):
+    text = 'Dock, front at the edge' if dock.docked else \
+        f'Stand-off, {dock.gap:.3f} m gap to the edge'
+    text += (f' | x {dock.x:.3f} y {dock.y:.3f} m, {np.degrees(dock.yaw):.1f} deg in the map | '
+             f'object {dock.distance:.3f} m behind the edge')
+    if dock.shift > 0.005:
+        text += f' | {dock.shift:.2f} m beside the object, the edge ends there'
+    if dock.rejected:
+        text += ' | not used: ' + '; '.join(dock.rejected)
+    return text
+
+
 def describe_table(table):
     longer, shorter = table.extent
     text = f'Table {table.height:.3f} m high, {longer:.2f} x {shorter:.2f} m visible | '
@@ -381,7 +421,10 @@ class MainWindow(QMainWindow):
             'movement from the current arm position to a grasp candidate')
         self.table_button = QPushButton('1 Find table')
         self.table_button.setToolTip('Find the table below the detected object and its edges')
-        self.table_button.setEnabled(False)
+        self.dock_button = QPushButton('2 Dock pose')
+        self.dock_button.setToolTip('Choose the robot pose at the table edge. Needs the '
+                                    'navigation for its costmap; nothing moves')
+        self._disable_table_steps()
         self.status = QLabel('Loading grasp model ...')
         self.status.setWordWrap(True)
 
@@ -402,6 +445,7 @@ class MainWindow(QMainWindow):
         steps = QHBoxLayout()
         steps.addWidget(QLabel('Object on a table:'))
         steps.addWidget(self.table_button)
+        steps.addWidget(self.dock_button)
         steps.addStretch(1)
         shape_controls = QHBoxLayout()
         shape_controls.addWidget(QLabel('Contour eps:'))
@@ -436,6 +480,7 @@ class MainWindow(QMainWindow):
         self.detect_and_pick_button.clicked.connect(self._detect_and_pick)
         self.prompt.returnPressed.connect(self._detect)
         self.table_button.clicked.connect(self._find_table)
+        self.dock_button.clicked.connect(self._find_dock_pose)
         self.move_button.clicked.connect(self._move)
         self.pick_button.clicked.connect(self._pick)
         self.release_button.clicked.connect(self._release)
@@ -482,7 +527,7 @@ class MainWindow(QMainWindow):
         self.frozen = False
         self.wrist_frozen = False
         self.pipeline.clear_table()
-        self.table_button.setEnabled(False)
+        self._disable_table_steps()
         self.move_button.setEnabled(False)
         self.pick_button.setEnabled(False)
         self._kinect_seq = self._wrist_seq = -1
@@ -532,7 +577,7 @@ class MainWindow(QMainWindow):
                 return
             image = frame.image
         self.frozen = True
-        self.table_button.setEnabled(False)
+        self._disable_table_steps()
         self.move_button.setEnabled(False)
         self.pick_button.setEnabled(False)
         self.kinect_view.set_image(image)
@@ -555,14 +600,22 @@ class MainWindow(QMainWindow):
             return
         hits = [i for i, m in enumerate(detection.masks) if m[y - cy, x - cx]]
         if hits and hits[0] != detection.selected:
-            self.table_button.setEnabled(False)
+            self._disable_table_steps()
             self.move_button.setEnabled(False)
             self.pick_button.setEnabled(False)
             self.worker.run('select', lambda progress: self.pipeline.select(hits[0]))
 
+    def _disable_table_steps(self):
+        self.table_button.setEnabled(False)
+        self.dock_button.setEnabled(False)
+
     def _find_table(self):
         if self.worker.run('find table', self.pipeline.find_table):
-            self.table_button.setEnabled(False)
+            self._disable_table_steps()
+
+    def _find_dock_pose(self):
+        if self.worker.run('dock pose', self.pipeline.find_dock_pose):
+            self._disable_table_steps()
 
     def _move(self):
         if self._run_motion('move', self.pipeline.move_to_pregrasp_and_match,
@@ -666,14 +719,31 @@ class MainWindow(QMainWindow):
             text += ' | click another mask to select it'
         self._on_progress(text)
 
-    def _show_table(self, table):
-        detection = self.pipeline.detection
+    def _draw_table(self):
+        """Show the table in the detection image; returns (image, parts are outside of it)."""
+        detection, table = self.pipeline.detection, self.pipeline.table
         image = overlay_masks(detection.image, detection.masks, detection.selected,
                               offset=detection.crop[:2])
         image, outside = draw_table(image, table, *detection.camera_pose, detection.K)
         self.kinect_view.set_image(image)
+        return image, outside
+
+    def _show_table(self, table):
+        _, outside = self._draw_table()
         hint = ' | parts of the table are outside this image' if outside else ''
         self._on_progress(describe_table(table) + hint)
+
+    def _show_dock(self, dock):
+        image, _ = self._draw_table()
+        detection = self.pipeline.detection
+        rotation, translation = self.pipeline.map_pose
+        camera_rotation, camera_translation = detection.camera_pose
+        image, visible = draw_dock(
+            image, dock, self.node.footprint(), rotation @ camera_rotation,
+            rotation @ camera_translation + translation, detection.K)
+        self.kinect_view.set_image(image)
+        hint = '' if visible else ' | the pose is outside this image'
+        self._on_progress(describe_dock(dock) + hint)
 
     def _show_wrist(self, result, correspondence_only=False):
         correspondence, grasp, pick = result.correspondence, result.grasp, result.pick
@@ -766,6 +836,11 @@ class MainWindow(QMainWindow):
         elif name == 'find table':
             self._show_table(result)
             self.table_button.setEnabled(True)
+            self.dock_button.setEnabled(True)
+        elif name == 'dock pose':
+            self._show_dock(result)
+            self.table_button.setEnabled(True)
+            self.dock_button.setEnabled(True)
         elif name in ('move', 'grasp'):
             self._show_wrist(result)
             self.move_button.setEnabled(True)
@@ -803,6 +878,10 @@ class MainWindow(QMainWindow):
             self._show_detection(detection)
             self.table_button.setEnabled(True)
             self.status.setText(f'{name} failed: {error}')
+        elif name == 'dock pose':
+            self._draw_table()
+            self.table_button.setEnabled(True)
+            self.dock_button.setEnabled(True)
         elif name in ('move', 'pick'):
             self.move_button.setEnabled(detection is not None and detection.targets is not None)
 
@@ -810,7 +889,7 @@ class MainWindow(QMainWindow):
         # A partial move makes the old stereo views unsuitable for another pick.
         self.pipeline.wrist = self.pipeline.pick_pose = None
         self.pipeline.clear_table()
-        self.table_button.setEnabled(False)
+        self._disable_table_steps()
         self.stop_button.setEnabled(False)
         self.detect_and_pick_button.setEnabled(True)
         self.move_button.setEnabled(False)

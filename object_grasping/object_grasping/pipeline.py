@@ -17,7 +17,7 @@ from object_grasping.geometry import (
     mask_to_points, points_in_mask, transform_points)
 from object_grasping.ros_interface import RosError, check_stop, tool_down_offset
 from object_grasping.scara_ik import select_common_branch, select_stereo_plan
-from object_grasping.table import TableError, find_table
+from object_grasping.table import TableError, choose_dock_pose, find_table
 
 
 @dataclass
@@ -89,7 +89,11 @@ class GraspPipeline:
             self.shape_joint_weight = 0.25
         self.shape_center_weight = self._shape_param('shape_center_weight', 1.0)
         self.detection = None
-        self.table = None  # table.Table the detected object stands on
+        self.table = None  # table.Table the detected object stands on, in the base frame
+        self.map_table = None  # the same in the map, valid while the robot drives
+        self.map_pose = None  # (R, t) of the base frame in the map when the table was seen
+        self.map_error = ''  # why the two are missing
+        self.dock = None  # table.DockPose in the map
         self.wrist = None  # WristView of the last pre-grasp move
         self.pick_pose = None
         self.pregrasp_height_lowered = False
@@ -412,13 +416,14 @@ class GraspPipeline:
 
     def clear_table(self):
         if self.table is not None:
-            self.table = None
+            self.table = self.map_table = self.map_pose = self.dock = None
             self.node.publish_table(None)
 
     def find_table(self, progress=lambda text: None):
         """Find the table below the detected object in a new image of the depth camera.
 
-        The robot must not have moved since the detection; everything is in the base frame.
+        The robot must not have moved since the detection. Everything is found in the base
+        frame; without a map only the dock pose is not possible.
         """
         self.clear_table()
         detection = self.detection
@@ -428,6 +433,11 @@ class GraspPipeline:
         points, header = self.node.grab_point_image()
         rotation, translation = self.node.lookup(
             self.node.p('base_frame'), header.frame_id, header.stamp)
+        map_pose = None
+        try:
+            map_pose = self.node.base_in_map(header.stamp)
+        except RosError as error:
+            self.map_error = str(error)
         progress('Finding the table ...')
         try:
             table = find_table(transform_points(points, rotation, translation),
@@ -435,8 +445,47 @@ class GraspPipeline:
         except TableError as error:
             raise RosError(str(error)) from error
         self.table = table
+        if map_pose is not None:
+            self.map_pose, self.map_table = map_pose, table.transformed(*map_pose)
         self.node.publish_table(table)
         return table
+
+    def find_dock_pose(self, progress=lambda text: None):
+        """Choose the table edge and the robot pose in the map from which the arm reaches the
+        object. Nothing moves."""
+        if self.table is None:
+            raise RosError('Find the table first')
+        if self.dock is not None:
+            self.dock = None
+            self.node.publish_table(self.table)
+        if self.map_table is None:
+            raise RosError('The robot position in the map was not known at "Find table". Start '
+                           f'the localization and find the table again. {self.map_error}')
+        node, p = self.node, self.node.p
+        progress('Reading the costmap ...')
+        self._check_not_moved()
+        costmap = node.grab_costmap()
+        try:
+            dock = choose_dock_pose(
+                self.map_table, node.footprint(), costmap, p('dock_min_edge_distance'),
+                p('standoff_object_distance'), p('max_edge_distance'))
+        except TableError as error:
+            raise RosError(str(error)) from error
+        self.dock = dock
+        node.publish_table(self.table, dock)
+        return dock
+
+    def _check_not_moved(self):
+        """The table is only known relative to the robot, and in the map only as well as the
+        localization was then."""
+        old_rotation, old_translation = self.map_pose
+        rotation, translation = self.node.base_in_map()
+        distance = float(np.linalg.norm((translation - old_translation)[:2]))
+        turn = old_rotation.T @ rotation
+        angle = abs(float(np.arctan2(turn[1, 0], turn[0, 0])))
+        if distance > self.node.p('max_moved_distance') or angle > self.node.p('max_moved_angle'):
+            raise RosError(f'The robot has moved by {distance:.2f} m and {np.degrees(angle):.0f} '
+                           'deg in the map since "Find table". Detect the object again')
 
     def _move_joints_and_settle(self, joints, what, settle_s, elbow_sign=None, stop=None):
         self.node.move_joints(joints, what, elbow_sign=elbow_sign, stop=stop)

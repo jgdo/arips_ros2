@@ -1,8 +1,11 @@
-"""Find the table below a detected object in the organized point image of a depth camera.
+"""Find the table below a detected object, and the robot pose at its edge to reach the object.
+
+The table is found in the organized point image of a depth camera.
 
 No ROS here. All points, positions and edges are in one frame whose z axis points up
-(base_link). The depth image is only used through its own pixels: it may have any field of view,
-resolution and pose relative to the color camera in which the object was detected.
+(base_link; the map for the robot pose). The depth image is only used through its own pixels:
+it may have any field of view, resolution and pose relative to the color camera in which the
+object was detected.
 """
 
 import math
@@ -32,6 +35,16 @@ MIN_EDGE_LENGTH = 0.10  # [m] shorter parts are only in the polygon
 MAX_EDGE_GAP = 0.04
 MATCH_DISTANCE = 0.025  # [m] of an object point to the newer depth image
 
+# Robot pose at the edge
+START_GAP = 0.30  # [m] robot front to edge where the straight drive starts, as in DockAtEdge
+# When docking, the last centimetres are not checked for obstacles: the costmap cells of the
+# table itself may begin there.
+CHECK_GAP = 0.05
+END_MARGIN = 0.03  # [m] of edge on both sides of the flat robot front
+MAX_SHIFT = 0.12  # [m] sideways from the object, still in reach of the arm
+MAX_OBJECT_GAP = 0.25  # [m] interruption of an edge by the object standing at it
+LETHAL, NO_INFORMATION = 254, 255  # costs of nav2_costmap_2d
+
 
 class TableError(ValueError):
     pass
@@ -55,6 +68,12 @@ class Plane:
 
     def lift(self, xy):
         return np.column_stack((xy, self.z(xy)))
+
+    def transformed(self, rotation, translation):
+        normal = rotation @ (-self.a, -self.b, 1.0)
+        a, b = -normal[:2] / normal[2]
+        x, y, z = rotation @ (0.0, 0.0, self.c) + translation
+        return Plane(a, b, z - a * x - b * y)
 
 
 @dataclass
@@ -95,6 +114,95 @@ class Table:
         """(longer, shorter) side [m] of the smallest rectangle around the visible part."""
         size = cv2.minAreaRect(self.polygon[:, :2].astype(np.float32))[1]
         return max(size), min(size)
+
+    def transformed(self, rotation, translation):
+        """The same table in another frame whose z axis points up."""
+        def move(points):
+            return np.asarray(points) @ rotation.T + translation
+
+        edges = []
+        for edge in self.edges:
+            normal = rotation[:2, :2] @ edge.normal
+            edges.append(Edge(edge.kind, move(edge.start), move(edge.end),
+                              normal / np.linalg.norm(normal)))
+        plane, position = self.plane.transformed(rotation, translation), move(self.object_position)
+        return Table(plane, float(plane.z(position)), move(self.polygon), edges, position)
+
+
+@dataclass
+class Costmap:
+    cost: np.ndarray  # HxW uint8, row 0 at the lowest y
+    resolution: float
+    origin: tuple  # xy of the outer corner of cell (0, 0)
+
+    def obstacle_in(self, polygon):
+        """What keeps the robot out of a convex polygon, '' if nothing.
+
+        Counts cells with their center inside. Inflated costs are fine. Unknown cells are not:
+        DockAtEdge refuses them too.
+        """
+        polygon = np.asarray(polygon, dtype=np.float64)
+        low = np.floor((polygon.min(axis=0) - self.origin) / self.resolution).astype(int)
+        high = np.floor((polygon.max(axis=0) - self.origin) / self.resolution).astype(int)
+        rows, cols = self.cost.shape
+        if (low < 0).any() or high[0] >= cols or high[1] >= rows:
+            return 'the way to it leaves the costmap'
+        col, row = np.meshgrid(np.arange(low[0], high[0] + 1), np.arange(low[1], high[1] + 1))
+        centers = (np.dstack((col, row)) + 0.5) * self.resolution + self.origin
+        sides = np.roll(polygon, -1, axis=0) - polygon
+        offset = centers[..., None, :] - polygon
+        cross = sides[:, 0] * offset[..., 1] - sides[:, 1] * offset[..., 0]
+        inside = (cross >= 0).all(axis=-1) | (cross <= 0).all(axis=-1)
+        cost = self.cost[row, col]
+        for value, text in ((LETHAL, 'obstacle'), (NO_INFORMATION, 'unknown area')):
+            hits = centers[inside & (cost == value)]
+            if len(hits):
+                x, y = hits.mean(axis=0)
+                return f'{text} before it around ({x:.2f}, {y:.2f}) m, {len(hits)} costmap cell(s)'
+        return ''
+
+
+@dataclass
+class DockPose:
+    """Robot pose facing a table edge, in the frame of the footprint.
+
+    Docked, the front is at the edge. Otherwise (stand-off) the object is so close to the edge
+    that the arm needs a gap.
+    """
+
+    x: float
+    y: float
+    yaw: float
+    docked: bool
+    gap: float  # robot front to edge, 0 when docked
+    distance: float  # of the object behind the edge, negative beyond it
+    shift: float  # along the edge, away from the place in front of the object
+    rejected: list = field(default_factory=list)  # reasons against edges closer to the object
+
+    def place(self, points, back=0.0):
+        """Points in the robot frame -> xy, with the robot this far before the pose."""
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        points = np.asarray(points, dtype=np.float64) - (back, 0.0)
+        return points @ np.array([[c, s], [-s, c]]) + (self.x, self.y)
+
+    def drive_area(self, footprint):
+        """Convex polygon covered on the straight drive to the edge, as far as it must be free."""
+        last = CHECK_GAP if self.docked else self.gap
+        area = np.vstack([self.place(footprint, gap - self.gap)
+                          for gap in (max(START_GAP, last), last)])
+        return cv2.convexHull(area.astype(np.float32))[:, 0]
+
+    def lines(self, footprint):
+        """Robot outline, an arrow in driving direction and the gap as a list of (start, end)
+        xy."""
+        outline = self.place(footprint)
+        front = np.max(np.asarray(footprint)[:, 0])
+        tail, tip, left, right, edge = self.place(
+            [(front - 0.25, 0), (front, 0), (front - 0.07, 0.05), (front - 0.07, -0.05),
+             (front + self.gap, 0)])
+        lines = [*zip(outline, np.roll(outline, -1, axis=0)), (tail, tip), (left, tip),
+                 (right, tip)]
+        return lines if self.docked else [*lines, (tip, edge)]
 
 
 def depth_to_point_image(depth_m, K):
@@ -373,6 +481,84 @@ def _continues(first, second, max_gap=0.10, max_angle=math.radians(6.0)):
     middle = (first[-1] + second[0]) / 2
     apart = [(middle - point) @ (-line[1], line[0]) for point, line in ((p, d), (q, e))]
     return abs(apart[0] - apart[1]) < SIMPLIFY
+
+
+def _edge_needed(footprint):
+    """Length of edge to dock at: the flat robot front and a margin."""
+    footprint = np.asarray(footprint)
+    flat = footprint[footprint[:, 0] > footprint[:, 0].max() - 0.005, 1]
+    return float(np.ptp(flat)) + 2 * END_MARGIN
+
+
+def dock_pose(edge, position, footprint, dock_min_distance, standoff_distance):
+    """DockPose at an edge for an object at a position.
+
+    footprint: Nx2 robot outline; +x is the driving direction. An object at least
+    dock_min_distance behind the edge gets a docked pose, a closer one a pose with the object
+    standoff_distance in front of the robot.
+    """
+    footprint = np.asarray(footprint, dtype=np.float64)
+    position = np.asarray(position)[:2]
+    front = footprint[:, 0].max()
+    margin = min(_edge_needed(footprint) / 2, edge.length / 2)
+    along = (edge.end[:2] - edge.start[:2]) / edge.length
+    wanted = float((position - edge.start[:2]) @ along)
+    used = float(np.clip(wanted, margin, edge.length - margin))
+    distance = float((edge.start[:2] - position) @ edge.normal)
+    docked = distance >= dock_min_distance
+    gap = 0.0 if docked else standoff_distance - distance
+    x, y = edge.start[:2] + used * along + (front + gap) * edge.normal
+    return DockPose(float(x), float(y), math.atan2(-edge.normal[1], -edge.normal[0]),
+                    docked, gap, distance, abs(used - wanted))
+
+
+def _join_at_object(edges, position):
+    """Join two free edges on one line that are only interrupted by the object."""
+    for i, first in enumerate(edges):
+        for second in edges[i + 1:]:
+            along = (first.end[:2] - first.start[:2]) / first.length
+            offset = np.array([point[:2] - first.start[:2] for point in
+                               (first.start, first.end, second.start, second.end)])
+            if (first.normal @ second.normal < math.cos(math.radians(3.0)) or
+                    np.abs(offset @ first.normal).max() > PLANE_TOLERANCE):
+                continue
+            places = offset @ along
+            low, high = min(places[:2].max(), places[2:].max()), max(places[:2].min(),
+                                                                     places[2:].min())
+            foot = (np.asarray(position)[:2] - first.start[:2]) @ along
+            if high - low < MAX_OBJECT_GAP and \
+                    low - MATCH_DISTANCE < foot < high + MATCH_DISTANCE:
+                points = (first.start, first.end, second.start, second.end)
+                joined = Edge(FREE, points[places.argmin()], points[places.argmax()],
+                              max(first, second, key=lambda edge: edge.length).normal)
+                return [joined, *(e for e in edges if e is not first and e is not second)]
+    return edges
+
+
+def choose_dock_pose(table, footprint, costmap, dock_min_distance, standoff_distance,
+                     max_distance):
+    """DockPose at the free edge closest to the object that the arm and the robot can reach."""
+    position = table.object_position
+    free = sorted(_join_at_object([edge for edge in table.edges if edge.kind == FREE], position),
+                  key=lambda edge: edge.distance(position))
+    if not free:
+        raise TableError('The table has no free edge')
+    rejected = []
+    for edge in free:
+        pose = dock_pose(edge, position, footprint, dock_min_distance, standoff_distance)
+        if pose.distance > max_distance:
+            reason = f'the arm reaches only {max_distance:.2f} m'
+        elif pose.shift > MAX_SHIFT:
+            reason = f'the robot would stand {pose.shift:.2f} m beside the object'
+        elif pose.docked and edge.length < _edge_needed(footprint):
+            reason = f'only {edge.length:.2f} m long'
+        else:
+            reason = costmap.obstacle_in(pose.drive_area(footprint))
+        if not reason:
+            pose.rejected = rejected
+            return pose
+        rejected.append(f'edge {edge.distance(position):.3f} m from the object: {reason}')
+    raise TableError('No edge in reach: ' + '; '.join(rejected))
 
 
 def project_line(points, rotation, translation, K, closed=False, near=0.05):

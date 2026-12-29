@@ -38,3 +38,15 @@
 - Gazebo markers sent to the `/marker_array` service by
   [show_markers.py](../../arips_gazebo/scripts/show_markers.py) appear in the GUI but not in
   the simulated camera images.
+- **Reach at a table.** From the URDF and the MoveIt limits, with the default pre-grasp yaw and
+  without collisions, the arm reaches both stereo poses when the object is 0.035 to 0.245 m
+  in front of the robot front. With 3 cm of error forwards and sideways, 0.075 to 0.21 m remain.
+  The parameters `dock_min_edge_distance`, `standoff_object_distance` and `max_edge_distance` follow
+  from this.
+- **Reading a Nav2 costmap once.** The latched `/global_costmap/costmap` is the last *full* map;
+  changes since then were only sent as updates. Use the service `/global_costmap/get_costmap`. Its
+  stamp is always the current time, even when the costmap has stopped. A new message on
+  `/global_costmap/published_footprint` shows that it is still being updated.
+- The dock pose refuses unknown cells below the robot, because `DockAtEdge` does too.
+- An object standing right at the edge interrupts the free edge when seen from the front. The dock
+  pose joins both parts again. The table result still shows them separately.
