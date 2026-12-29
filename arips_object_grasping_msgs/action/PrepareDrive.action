@@ -1,0 +1,8 @@
+# Make the robot ready to drive: fold the arm if needed, without opening the claw, and tilt the
+# Kinect straight down. Does nothing that is already done.
+---
+bool success
+string message      # Outcome or reason of the failure, readable for a language model
+bool holding        # The claw is blocked by something between its fingers
+---
+string step  # What the skill is doing right now

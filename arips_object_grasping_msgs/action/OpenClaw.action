@@ -1,0 +1,7 @@
+# Open the claw. The arm does not move, so a held object drops.
+---
+bool success
+string message
+bool was_holding                        # Something was between the fingers before
+---
+string step  # What the skill is doing right now

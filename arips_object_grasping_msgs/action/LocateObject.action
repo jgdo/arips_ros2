@@ -1,0 +1,15 @@
+# Detect an object in the current Kinect view and find the table below it. Nothing moves.
+string prompt
+# Of several hits the closest one to this position is used. Empty frame_id: the best score.
+geometry_msgs/PointStamped expected
+---
+bool success                            # An object with a position was found
+string message
+geometry_msgs/PointStamped position     # In the map
+float32 score
+uint32 hits
+bool table_found                        # Needed for DockAtObject
+float64 tilt_deg                        # Of the Kinect during the detection
+sensor_msgs/CompressedImage image       # Kinect image, the used hit is outlined
+---
+string step  # What the skill is doing right now

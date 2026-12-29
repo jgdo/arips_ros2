@@ -1,0 +1,8 @@
+# Tilt the Kinect and wait until it is still. Negative looks down.
+float64 tilt_deg
+---
+bool success
+string message
+float64 tilt_deg    # Reached angle
+---
+string step  # What the skill is doing right now

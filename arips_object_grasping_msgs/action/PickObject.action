@@ -1,0 +1,10 @@
+# At the table: detect the object again from above, grasp and lift it and fold the arm with it.
+# After a failure the claw is opened and the arm folded, so that this can be repeated.
+---
+bool success                            # The claw holds something and the arm is folded
+string message
+string failed_stage                     # detect, approach, grasp, lift or fold; empty on success
+bool arm_folded
+float64 claw_position                   # Joint position after closing [rad]
+---
+string step  # What the skill is doing right now

@@ -1,0 +1,9 @@
+# Compute the robot pose at the table for the object of the last LocateObject, prepare the drive
+# (see PrepareDrive), drive there and check the result.
+---
+bool success
+string message
+bool docked                             # False with success: standing with a gap to the edge
+geometry_msgs/PoseStamped pose          # Computed pose of arips_wheel_center, if any
+---
+string step  # What the skill is doing right now

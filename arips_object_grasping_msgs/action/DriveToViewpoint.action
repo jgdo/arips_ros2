@@ -1,0 +1,15 @@
+# Choose a free robot pose from which the Kinect sees the target, prepare the drive (see
+# PrepareDrive) and drive there. Does not tilt the Kinect up again.
+geometry_msgs/PointStamped target       # Assumed object position
+# Known area of the furniture below the target in the frame of the target. It does not block the
+# view. Empty: unknown.
+geometry_msgs/Polygon furniture
+geometry_msgs/PoseStamped[] tried       # Choose a clearly different pose from these
+---
+bool success
+string message
+bool pose_found                         # False: no further viewpoint, the robot did not drive
+geometry_msgs/PoseStamped pose          # Chosen pose of arips_wheel_center, also if the drive failed
+float64 distance                        # From the pose to the target [m]
+---
+string step  # What the skill is doing right now
