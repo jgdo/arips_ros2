@@ -37,6 +37,7 @@ SKILLS = {
 }
 SUCCEEDED, ABORTED, CANCELED = 'succeeded', 'aborted', 'canceled'
 STOP_TIMEOUT_S = 9.0
+FOLD_RETRY_S = 1.0
 TILT_RANGE = (-90.0, 0.0)  # [deg] limits of kinect_joint in the URDF
 LOOKS_DOWN = -80.0  # [deg] from here on the Kinect sees only what is directly before the robot
 FAR_FROM_EXPECTED = 0.5  # [m]
@@ -45,7 +46,6 @@ SKILL_TEXTS = (
     ('Press "Reset arm" first', 'Use prepare_drive first'),
     ('Press "2 Dock pose" again', 'Use dock_at_object again'),
     ('found in the crop', 'found in the Kinect image'),
-    ('Drive to the table first', 'The robot is not docked at the object, use dock_at_object first'),
     ('Find the table first', 'No table is known below the object, use locate_object first'),
     ('at "Find table"', 'at locate_object'),
     ('find the table again', 'use locate_object again'),
@@ -142,8 +142,18 @@ class SkillServer:
         except RosError:
             pass
         progress('Folding the arm')
-        self.node.move_reset(stop=stop)
-        self.node.check_arm_folded()
+        try:
+            self.node.move_reset(stop=stop)
+        except RosError as error:
+            # Directly after a failed motion MoveIt refuses to start from a still moving arm
+            self.node.get_logger().warning(f'{error}, trying again')
+            stop.wait(FOLD_RETRY_S)
+            self.node.move_reset(stop=stop)
+        try:
+            self.node.check_arm_folded()
+        except RosError as error:
+            raise RosError('The arm was moved, but is still not folded: '
+                           + str(error).removesuffix('. Press "Reset arm" first')) from error
 
     def _prepare(self, progress, stop):
         """Raises unless the arm is folded and the Kinect looks straight down."""
@@ -343,6 +353,10 @@ class SkillServer:
             result.arm_folded = self._arm_folded()
             raise RosError('The claw already holds something, nothing was moved. Use open_claw '
                            'first')
+        if not self.pipeline.arrived:
+            result.arm_folded = self._arm_folded()
+            raise RosError('The robot is not docked at the object, nothing was moved. Use '
+                           'locate_object and dock_at_object first')
         try:
             self._pick(result, progress, stop)
         except StopRequested:
@@ -353,9 +367,12 @@ class SkillServer:
                 self.node.get_logger().error(f'pick_object: {traceback.format_exc()}')
             recovery = self._recover(progress, stop)
             result.arm_folded = self._arm_folded()
-            again = 'pick_object can be repeated from here' if (
-                self.pipeline.arrived and result.arm_folded) else 'Use dock_at_object again' if \
-                result.arm_folded else 'Use prepare_drive before anything else'
+            if not result.arm_folded:
+                again = 'Use prepare_drive before anything else'
+            elif 'no longer in place' in str(error):
+                again = 'Use locate_object and dock_at_object again'
+            else:
+                again = 'pick_object can be repeated from here'
             raise RosError(f'Failed at the stage {result.failed_stage}: {error}. {recovery}. '
                            f'{again}') from error
         result.failed_stage = ''
@@ -373,6 +390,7 @@ class SkillServer:
                     result.failed_stage = stage
             progress(text)
 
+        self._fold(progress, stop)  # it hides the object otherwise, e.g. after a cancel
         pipeline.detect_again(progress, stop=stop)
         result.failed_stage = 'approach'
         grasp = pipeline.move_to_pregrasp_and_match(progress, stop=stop)
@@ -387,7 +405,7 @@ class SkillServer:
         self._check_still_holding('lost while lifting')
         result.failed_stage = 'fold'
         self._fold(progress, stop)
-        self._check_still_holding('lost while folding the arm')
+        self._check_still_holding('lost while folding the arm, it may lie on the robot')
 
     def _check_still_holding(self, what):
         position = self.node.claw_position()
@@ -465,16 +483,24 @@ class ActionInterface:
         result, start = action.Result(), time.monotonic()
         try:
             outcome = self.skills.run(name, handle.request, result, progress, self._stops[key])
+            logger.info(
+                f'{name} {outcome} after {time.monotonic() - start:.1f} s: {result.message}')
+            if outcome == SUCCEEDED:
+                handle.succeed()
+            elif outcome == CANCELED and handle.is_cancel_requested:
+                handle.canceled()
+            else:
+                handle.abort()
         finally:
             del self._stops[key]
-        logger.info(f'{name} {outcome} after {time.monotonic() - start:.1f} s: {result.message}')
-        if outcome == SUCCEEDED:
-            handle.succeed()
-        elif outcome == CANCELED and handle.is_cancel_requested:
-            handle.canceled()
-        else:
-            handle.abort()
         return result
+
+    def wait_until_sent(self, timeout=2.0):
+        """Wait until the clients of all ended skills have their result."""
+        deadline = time.monotonic() + timeout
+        while self._stops and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.3)  # the executor sends a result after the callback has returned
 
 
 def _spin(executor):
@@ -487,9 +513,10 @@ def _spin(executor):
 def main(args=None):
     # ROS must still work after a signal, to stop a motion
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
-    end = threading.Event()
+    # No threading.Event: its set() can deadlock in a handler that interrupts its own wait()
+    signals = []
     for number in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(number, lambda *_: end.set())
+        signal.signal(number, lambda number, _: signals.append(number))
     node = GraspNode()
     declare_skill_parameters(node)
     pipeline = GraspPipeline(node)
@@ -501,11 +528,11 @@ def main(args=None):
     spin_thread = threading.Thread(target=_spin, args=(executor,), daemon=True)
     spin_thread.start()
     node.get_logger().info(f'Skills ready: {", ".join(SKILLS)}')
-    while not end.wait(0.2):
-        pass
+    while not signals:
+        time.sleep(0.2)
     if not skills.shutdown():
         node.get_logger().error('Closed without a confirmed stop of the running motion')
-    del interface
+    interface.wait_until_sent()
     # The spin thread has to be stopped explicitly
     rclpy.try_shutdown()
     spin_thread.join(timeout=2.0)

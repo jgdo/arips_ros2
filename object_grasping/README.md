@@ -3,7 +3,7 @@
 Text-prompted object detection, cross-view wrist matching, 2D/3D grasp pose
 estimation and interactive pick execution for ARIPS.
 
-The package is split into three independently startable ROS 2 nodes using
+The package is split into independently startable ROS 2 nodes using
 service definitions from `arips_object_grasping_msgs`:
 
 - **`detection_node`** — runs SAM3-LiteText and provides the `/detect_object`
@@ -20,6 +20,8 @@ service definitions from `arips_object_grasping_msgs`:
   masks to 3D with Kinect depth / `xyz_stereo`, runs 2D grasp detection
   (GR-ConvNet or GraspCNN), publishes target poses for RViz, and executes
   MoveIt pre-grasp, pick, release and reset arm moves.
+- **`skill_server`** — the same pipeline without a GUI, as actions for a language agent, see
+  [Skill server](#skill-server). Run either this or `grasp_ui`, both command the same arm.
 
 ## Setup and build
 
@@ -168,6 +170,51 @@ Click **Stop** to interrupt **Detect and pick**, **Move to pre-grasp**,
 **Pick**, **Release**, **Reset arm**, **Search view**, and the steps 3 to 5. This skips any
 remaining steps, cancels this UI's active MoveIt or navigation goal, or commands a moving claw or Kinect
 to hold its measured position. The button does not stop motions started by other nodes.
+
+## Skill server
+
+`skill_server` offers these actions of `arips_object_grasping_msgs` as `/object_skills/<name>`:
+
+| Name | Does |
+|---|---|
+| `prepare_drive` | folds the arm without opening the claw, tilts the Kinect straight down, reports whether the claw holds something |
+| `tilt_kinect` | tilts the Kinect, -90 (down) to 0 deg |
+| `drive_to_viewpoint` | drives to a free pose 0.7 to 1.2 m from an assumed object position that sees it and differs from the poses already tried |
+| `locate_object` | detects a prompt, takes the hit closest to the expected position, finds the table below |
+| `dock_at_object` | computes the dock pose for that object and drives there |
+| `pick_object` | detects again from above, grasps, lifts, folds the arm and checks the claw after each step |
+| `open_claw` | opens the claw, a held object drops |
+
+- The usual order is `drive_to_viewpoint`, `tilt_kinect` (-45), `locate_object`, `dock_at_object`,
+  `pick_object`, a drive, `open_claw`.
+- Every skill that drives does `prepare_drive` first and does not drive if that fails. Call
+  `prepare_drive` yourself before other drives. The skill server does not see them.
+- Every result has `success` and a readable `message`; the feedback is the current step. A failed
+  skill ends as *aborted* with a filled result, also if another skill is still running.
+- Canceling a goal stops the motion. After that nothing else moves, so the arm may be unfolded.
+- After a failed `pick_object` the claw is open and the arm folded, so it can be repeated.
+- The claw holds something if it stops between `claw_hold_min` (`0.03` rad) and `claw_open` minus
+  `claw_hold_open_margin` (`0.05`). `claw_hold_min` is only checked in Gazebo. If the empty real
+  claw does not close that far, it has to be raised.
+
+On the robot, with Kinect, wrist camera, wrist stereo, `move_group` and navigation running:
+
+```bash
+ros2 launch object_grasping object_skills.launch.py
+```
+
+In Gazebo, with the door open from the beginning:
+
+```bash
+ros2 launch arips_gazebo startup.launch.py world:=lu door_open:=true
+ros2 service call /component_manager/start_component \
+    component_manager_msgs/srv/StartComponent "{name: full_navigation}"
+ros2 launch arips_gazebo grasping.launch.py skills:=true
+# robot into the office (or hallway), objects back on the table; fails if the door is not open
+ros2 run arips_gazebo reset_fetch_test.py --pose office
+ros2 action send_goal --feedback /object_skills/tilt_kinect \
+    arips_object_grasping_msgs/action/TiltKinect "{tilt_deg: -45.0}"
+```
 
 ## Key parameters
 

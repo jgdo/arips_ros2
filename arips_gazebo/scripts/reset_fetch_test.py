@@ -28,6 +28,7 @@ POSES = {
     'office': (START_X, START_Y, START_YAW_DEG),
     'hallway': (-0.6567, 3.1619, 13.26),
 }
+TRIES = 3  # calls of the gz CLI sometimes time out while it discovers the world
 OBJECTS = ('green_cube', 'screwdriver')
 
 
@@ -49,21 +50,28 @@ def place(world, name, pose):
     return 'true' in out
 
 
+def retry(action):
+    return any(action() for _ in range(TRIES))
+
+
 def reset(node):
     """Returns an error text, '' on success."""
     args = node.args
-    angle = node.leaf_angle_deg()
-    if angle is None:
+    for _ in range(TRIES):
+        angle = node.leaf_angle_deg()
+        if angle is not None:
+            break
+    else:
         return f'no door in the world "{args.world}", is the simulation running?'
     if angle < OPEN_DEG:
         return (f'the door is only {angle:.0f} deg open. Start the simulation with '
                 'door_open:=true or run open_door.py')
     node.cancel_navigation()
     for name, pose in object_poses(args.world).items():
-        if not place(args.world, name, pose):
+        if not retry(lambda: place(args.world, name, pose)):
             return f'cannot place {name}'
     x, y, yaw = POSES[args.pose]
-    if not node.teleport_robot(x, y, math.radians(yaw)):
+    if not retry(lambda: node.teleport_robot(x, y, math.radians(yaw))):
         return 'cannot teleport the robot'
     node.get_logger().info(f'Robot in the {args.pose} at ({x:.2f}, {y:.2f}), {yaw:.0f} deg, '
                            f'objects on the table, door open ({angle:.0f} deg)')

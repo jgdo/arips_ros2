@@ -103,3 +103,14 @@
     cannot be pushed down, so the simulated one gets 500 N.
   - Both fingers only have a force limit and no mechanical coupling (DART has no mimic constraint), so
     they swing sideways together and the cube wobbles. This is accepted.
+- **Grip and claw position in Gazebo.** The empty claw closes to 0.00 rad, the 4 cm cube stops it at
+  0.25 to 0.27 rad. Right after closing this does not prove a lasting grip: the cube was also lost while
+  folding the arm or driving, so
+  [skill_server.py](../../object_grasping/object_grasping/skill_server.py) reads the claw again
+  after each step.
+- **After an aborted arm motion the arm still moves for a moment.** The next MoveIt goal then failed
+  with error -4 ("start point deviates from current robot state"), and the same goal worked a
+  little later. The skill server therefore folds the arm a second time after 1 s.
+- **Python signal handlers must not set a `threading.Event` that the main thread waits for.** The
+  handler can interrupt `wait()` while it holds the lock of the event, and `set()` then blocks forever.
+  This left an old skill server running next to the new one, and both executed every goal.
