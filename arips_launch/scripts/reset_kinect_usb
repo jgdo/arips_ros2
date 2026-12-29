@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Make sure the Azure Kinect is connected over USB 3, power cycling its port if not.
+
+After the base power is switched on, the Kinect often shows up on the USB 2 side of
+the hub only, and the driver cannot use it. It offers USB 3 again only after its 5 V
+supply was interrupted. This script switches the hub port off and on, which needs a hub
+that really cuts the 5 V. The GL3523 hub (05e3:0620) tested on the robot did not
+recover the Kinect; there the script only reports that the cable has to be replugged.
+
+Writing to the ports needs udev/99-kinect-usb-reset.rules.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+USB_DEVICES = Path('/sys/bus/usb/devices')
+VENDOR = '045e'
+HUB_USB3, HUB_USB2 = '097a', '097b'  # both sides of the hub inside the Kinect
+DEPTH_CAMERA, COLOR_CAMERA = '097c', '097d'
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:  # unplugged in the meantime
+        return ''
+
+
+def find_devices():
+    """Return {product id: sysfs path} of the connected Kinect devices."""
+    return {read(path / 'idProduct'): path for path in USB_DEVICES.glob('*')
+            if read(path / 'idVendor') == VENDOR}
+
+
+def is_ready():
+    devices = find_devices()
+    return all(product in devices and int(read(devices[product] / 'speed') or 0) >= 5000
+               for product in (DEPTH_CAMERA, COLOR_CAMERA))
+
+
+def wait_for(condition, timeout):
+    end = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def is_connected():
+    devices = find_devices()
+    return HUB_USB2 in devices or HUB_USB3 in devices
+
+
+def kinect_ports():
+    """Return the `disable` files of the Kinect's hub port, USB 3 side first."""
+    devices = find_devices()
+    usb2, usb3 = devices.get(HUB_USB2), devices.get(HUB_USB3)
+    if usb3:
+        port3 = (usb3 / 'port').resolve(strict=True)
+        port2 = (port3 / 'peer').resolve(strict=True)
+    elif usb2:
+        port2 = (usb2 / 'port').resolve(strict=True)
+        port3 = (port2 / 'peer').resolve(strict=True)
+    else:
+        raise FileNotFoundError('The Kinect disappeared')
+    return [port3 / 'disable', port2 / 'disable']
+
+
+def power_cycle(ports, off_time):
+    try:
+        for port in ports:
+            port.write_text('1')
+        time.sleep(off_time)
+    finally:
+        for port in ports:
+            port.write_text('0')
+
+
+def enable_leftover_ports():
+    """Switch ports back on that a killed run of this script left off."""
+    for port in USB_DEVICES.glob('*/*-port*/disable'):
+        if os.access(port, os.W_OK) and read(port) == '1':
+            log(f'Switching {port.parent.name} back on')
+            port.write_text('0')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--force', action='store_true',
+                        help='power cycle once even if the Kinect is fine')
+    parser.add_argument('--attempts', type=int, default=1)
+    parser.add_argument('--off-time', type=float, default=2.0,
+                        help='seconds the port stays off')
+    parser.add_argument('--connect-timeout', type=float, default=30.0,
+                        help='seconds to wait for the hub and Kinect after power on')
+    parser.add_argument('--ready-timeout', type=float, default=8.0,
+                        help='seconds to wait for USB 3 once the Kinect is connected')
+    args = parser.parse_args()
+
+    # Leave through `finally` so that the port is not left off.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+
+    enable_leftover_ports()
+    if not wait_for(is_connected, args.connect_timeout):
+        log('No Azure Kinect found on USB. Is the base power on?')
+        return 1
+
+    ready = wait_for(is_ready, args.ready_timeout)
+    if ready and not args.force:
+        log('The Kinect is connected over USB 3')
+        return 0
+
+    for attempt in range(1, args.attempts + 1):
+        try:
+            ports = kinect_ports()
+            log(f'{"Forced" if ready else "Kinect is not on USB 3"}: power cycling '
+                f'{" and ".join(port.parent.name for port in ports)} '
+                f'(attempt {attempt}/{args.attempts})')
+            power_cycle(ports, args.off_time)
+        except PermissionError as error:
+            log(f'{error}. Install arips_launch/udev/99-kinect-usb-reset.rules, '
+                'see docs/engineering/cameras.md')
+            return 1
+        except OSError as error:
+            log(f'Power cycling failed: {error}')
+        if (wait_for(is_connected, args.connect_timeout)
+                and wait_for(is_ready, args.ready_timeout)):
+            log('The Kinect is connected over USB 3')
+            return 0
+
+    log('The Kinect did not come up on USB 3, replug its cable')
+    return 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(1)

@@ -3,6 +3,7 @@ ground_filter:
     filter_limit_min: 0.1
     filter_limit_max: 2.0
     xy_limit: 2.5
+    max_height: 1.2  # m above the corrected floor
     leaf_size: 0.03
     input_stride: 2
     frame_stride: 1

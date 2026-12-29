@@ -3,6 +3,9 @@
 The Azure Kinect depth engine needs an OpenGL context, which requires DISPLAY
 and XAUTHORITY of the local graphical (Xwayland/mutter) session. Over ssh these
 are not set, so they are set here before the driver is started.
+
+The driver starts once reset_kinect_usb has made sure that the Kinect is connected
+over USB 3, which often fails after the base power is switched on.
 """
 
 import glob
@@ -11,15 +14,20 @@ import os
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    EmitEvent,
+    ExecuteProcess,
     IncludeLaunchDescription,
     LogInfo,
+    RegisterEventHandler,
     SetEnvironmentVariable,
 )
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-from launch_ros.substitutions import FindPackageShare
+from launch_ros.substitutions import FindPackagePrefix, FindPackageShare
 
 
 def _find_xauthority():
@@ -53,7 +61,7 @@ def generate_launch_description():
     # joint_state_publisher with a kinect-only URDF, which overwrite the arips
     # /robot_description and /joint_states. The camera_base -> sensor frames
     # are broadcast by the driver node itself.
-    actions.append(Node(
+    driver = Node(
         package='azure_kinect_ros_driver',
         executable='node',
         namespace='kinect',
@@ -67,9 +75,9 @@ def generate_launch_description():
             'rgb_point_cloud': False,
             'point_cloud_in_depth_frame': True,
         }],
-    ))
+    )
 
-    actions.append(IncludeLaunchDescription(
+    point_cloud_filter = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
                 FindPackageShare('arips_launch'),
@@ -77,6 +85,24 @@ def generate_launch_description():
                 'pcl_filter.launch.py',
             ]),
         ),
-    ))
+    )
+
+    usb_reset = ExecuteProcess(
+        cmd=[PathJoinSubstitution([
+            FindPackagePrefix('arips_launch'), 'lib', 'arips_launch', 'reset_kinect_usb'])],
+        name='reset_kinect_usb',
+        output='screen',
+    )
+
+    def on_usb_reset_exit(event, context):
+        if context.is_shutdown:
+            return None
+        if event.returncode == 0:
+            return [driver, point_cloud_filter]
+        return [EmitEvent(event=Shutdown(reason='the Kinect is not available on USB 3'))]
+
+    actions.append(RegisterEventHandler(
+        OnProcessExit(target_action=usb_reset, on_exit=on_usb_reset_exit)))
+    actions.append(usb_reset)
 
     return LaunchDescription(actions)

@@ -26,7 +26,8 @@ namespace
 {
 using Message = sensor_msgs::msg::PointCloud2;
 using Polygon = std::vector<Eigen::Vector2f>;
-constexpr float padding = 0.02f;
+// Inflation of the footprint polygon, for this filter only.
+constexpr float padding = 0.04f;
 constexpr float padding2 = padding * padding;
 constexpr double max_tilt = 5.0 * M_PI / 180.0;
 constexpr double min_normal_z = 0.9961946980917455;  // cos(5 deg)
@@ -228,6 +229,7 @@ public:
     if (frame_stride_ < 1) {
       throw std::invalid_argument("frame_stride must be >= 1");
     }
+    max_height_ = static_cast<float>(declare_parameter("max_height", 1.2));
     profile_ = declare_parameter("profile", false);
     footprint_frame_ = declare_parameter<std::string>("footprint_frame");
     const auto xy = declare_parameter<std::vector<double>>("footprint");
@@ -346,7 +348,7 @@ private:
     output_points_.reserve(kept_.size());
     for (const auto & raw : kept_) {
       const Eigen::Vector3f base = corrected_f * raw;
-      if (!inside(base)) {
+      if (base.z() <= max_height_ && !inside(base)) {
         output_points_.push_back(base);
       }
     }
@@ -368,6 +370,7 @@ private:
   std::unique_ptr<arips::CloudFilter> filter_;
   int frame_stride_;
   uint64_t frame_count_{0};
+  float max_height_;  // Above the corrected floor, in metres.
   bool profile_;
   std::optional<Eigen::Vector4d> last_plane_;
   std::vector<Eigen::Vector3f> filtered_points_, floor_, kept_, output_points_;
