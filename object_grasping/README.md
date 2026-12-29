@@ -59,7 +59,8 @@ ros2 run object_grasping grasp_ui --ros-args -p pregrasp_offset:=0.1
 
 ```bash
 ros2 launch arips_gazebo startup.launch.py world:=lu
-ros2 launch arips_gazebo grasping.launch.py   # detection_node, grasp_ui, show_markers.py
+# detection_node, correspondence_node, stereo_cloud, grasp_ui and show_markers.py
+ros2 launch arips_gazebo grasping.launch.py
 ros2 run arips_gazebo sample_grasp_poses.py          # list test poses
 ros2 run arips_gazebo sample_grasp_poses.py --go 0   # teleport the robot to pose 0
 ```
@@ -73,10 +74,10 @@ ros2 service call /component_manager/start_component \
     component_manager_msgs/srv/StartComponent "{name: full_navigation}"
 ```
 
-`show_markers.py` shows the table edges and the dock pose in the Gazebo window too. The
-simulated robot has no wrist camera, so **Move to pre-grasp** and the steps after it do not
-work there. **5 First stereo pose** does the first arm motion of it and needs MoveIt. Stereo, wrist
-matching and grabbing are untested in simulation.
+`show_markers.py` shows the table edges and the dock pose in the Gazebo window too. **5 First
+stereo pose** and **Move to pre-grasp** need MoveIt. The simulated wrist camera has the
+calibration of the real one, without lens distortion. Wrist matching and stereo are tested in
+simulation with the green cube on a textured table; **Pick** is not.
 
 ## UI workflow
 
@@ -139,8 +140,9 @@ matching and grabbing are untested in simulation.
    **Shape contours (tool0)** model renders the mask-filtered stereo cloud as
    a top-down shape image in the `tool0` frame (right panel, with contours,
    candidates and the selected grasp inpainted). The **Contour eps** (default
-   0.02), **Pixel threshold** (default 170; shape pixels below it are ignored
-   for the contour), **Centre cost/mm** (default 1.0 score point per mm from
+   0.02), **Pixel threshold** (default 128; shape pixels below it are ignored
+   for the contour: white (255) is the top of the object, black (0) is 3 cm below it
+   and lower, so 128 keeps the upper 1.5 cm), **Centre cost/mm** (default 1.0 score point per mm from
    the shape's mass centre; 0 ignores that distance), and **Joint cost/deg**
    (default 0.25 score points per degree of summed revolute-joint movement)
    controls recompute the grasp in place and republish the updated
@@ -176,7 +178,8 @@ to hold its measured position. The button does not stop motions started by other
 - `grasp_ui`: `detect_object_service` (`/detect_object`),
   `match_correspondence_service` (`/match_correspondence`), `grasp_model`
   (  `shape_contours`; also `shape_image_size`, `shape_max_opening`,
-  `shape_contour_epsilon` (`0.02`), `shape_pixel_threshold` (`170`),
+  `shape_contour_epsilon` (`0.02`), `shape_height_range` (`0.03` m,
+  height from white to black), `shape_pixel_threshold` (`128`),
   `shape_close_iterations` (`2`; 3x3 morphological closings of the contour
   mask, closing sparse-cloud gaps on small objects, `0` disables),
   `shape_center_weight` (`1.0`), `shape_joint_weight` (`0.25`)),

@@ -22,22 +22,41 @@ def _slab(width=0.08, height=0.03, z=0.20):
                  np.arange(-height / 2, height / 2 + 1e-9, 0.00025), z)
 
 
-def test_shape_image_percentile_scaling_and_highest_point_wins():
+def test_shape_image_has_absolute_heights_and_highest_point_wins():
     low = _slab()
-    low[:, 2] = 0.20 + (low[:, 0] + 0.04)  # z grows with x
-    high_duplicates = low.copy()
-    high_duplicates[:, 2] += 0.10  # farther from the virtual camera: must lose
-    shape = build_shape_image(np.vstack((low, high_duplicates)))
+    low[:, 2] = 0.20 + (low[:, 0] + 0.04)  # 0 to 8 cm below the top along x
+    farther_duplicates = low.copy()
+    farther_duplicates[:, 2] += 0.10  # farther from the virtual camera: must lose
+    shape = build_shape_image(np.vstack((low, farther_duplicates)))
     assert shape.image.shape == (128, 128)
-    assert shape.mask.sum() > 1000
-    occupied = shape.image[shape.mask]
-    assert occupied.max() == 255
-    assert (occupied == 0).mean() >= 0.01  # lowest ~2% clipped to black
-    # The highest (smallest z, at -x) side is brighter than the lowest side.
-    rows, cols = np.nonzero(shape.mask)
-    left = shape.image[rows[cols < 20], cols[cols < 20]]
-    right = shape.image[rows[cols > 100], cols[cols > 100]]
-    assert left.mean() > right.mean()
+    row = shape.image[64]
+
+    def value_at(depth):  # on the ramp, x is the depth below the top
+        return int(row[int((-0.04 + depth - shape.origin_tool[0]) / shape.metres_per_pixel)])
+    # The top is taken where 2% of the pixels (less than 1 mm of the ramp) are higher.
+    assert value_at(0.0003) == 255
+    assert value_at(0.015) == pytest.approx(128, abs=8)
+    assert value_at(0.029) == pytest.approx(8, abs=8)
+    # Lower points are left out, they would only widen the image.
+    assert shape.metres_per_pixel * 128 < 0.045
+
+
+def test_stray_points_far_below_do_not_shrink_the_object():
+    cube = _slab(width=0.04, height=0.04)
+    stray = _grid(np.arange(0.2, 0.21, 0.001), np.arange(0.2, 0.21, 0.001), z=0.95)
+    alone, mixed = build_shape_image(cube), build_shape_image(np.vstack((cube, stray)))
+    assert mixed.metres_per_pixel == alone.metres_per_pixel
+    assert (mixed.image == alone.image).all()
+
+
+def test_almost_flat_top_is_used_completely():
+    # A cube top that stereo sees 2 mm lower at one side, with a few stray points above
+    points = _slab(width=0.04, height=0.04)
+    points[:, 2] += 0.05 * (points[:, 0] + 0.02)
+    points[:20, 2] -= 0.02
+    result = detect_shape_grasp(points)
+    assert (result.contour_mask == result.shape.mask).mean() > 0.999
+    assert result.selected.opening == pytest.approx(0.04, abs=0.002)
 
 
 def test_shape_image_flat_object_is_white_silhouette():
@@ -85,10 +104,26 @@ def test_sparse_small_object_is_closed_into_one_solid_silhouette():
 
 
 def test_sparse_small_object_fragments_without_closing():
-    # Without closing, each isolated pixel is below the minimum contour area,
-    # so the perforated mask yields no usable outer contour at all.
+    # Points four shape pixels apart: more than the gaps the shape image fills
+    # itself. Without closing, each isolated pixel is below the minimum
+    # contour area, so the perforated mask yields no usable outer contour at all.
     with pytest.raises(ValueError, match='no outer contour'):
-        detect_shape_grasp(_sparse_slab(), close_iterations=0)
+        detect_shape_grasp(_sparse_slab(spacing=0.0012), close_iterations=0)
+
+
+def test_shape_image_has_no_empty_lines_between_points():
+    points = _sparse_slab(spacing=0.00045)  # 1.6 shape pixels: every third line is empty
+    points[:, 2] += 0.2 * points[:, 0]  # tilted, so filled pixels need sensible heights
+    shape = build_shape_image(points)
+    vs, us = np.nonzero(shape.mask)
+    inside = (slice(vs.min(), vs.max() + 1), slice(us.min(), us.max() + 1))
+    assert shape.mask[inside].all()
+    # The outline keeps its size
+    size = np.array([np.ptp(us) + 1, np.ptp(vs) + 1]) * shape.metres_per_pixel
+    assert size == pytest.approx([0.03, 0.02], abs=0.0007)
+    # Heights fall steadily along x (6 mm in all), a black or stray line would break that
+    steps = np.diff(shape.image[inside].astype(int), axis=1)
+    assert (np.abs(steps) <= 4).all()
 
 
 def test_close_shape_gaps_preserves_large_hole():
@@ -209,7 +244,7 @@ def test_joint_movement_cost_sums_revolute_degrees():
 
 def test_pipeline_shape_branch_publishes_pick_pose():
     params = {'grasp_model': 'shape_contours', 'shape_contour_epsilon': 0.02,
-              'shape_pixel_threshold': 170, 'shape_joint_weight': 0.25,
+              'shape_pixel_threshold': 128, 'shape_joint_weight': 0.25,
               'shape_image_size': 128, 'shape_max_opening': 0.045,
               'pick_radius': 0.02, 'z_percentile': 95.0}
     published = []
@@ -234,7 +269,7 @@ def test_pipeline_shape_branch_publishes_pick_pose():
 
 def test_pipeline_joint_scoring_republishes_updated_pose():
     params = {'grasp_model': 'shape_contours', 'shape_contour_epsilon': 0.02,
-              'shape_pixel_threshold': 170, 'shape_joint_weight': 0.25,
+              'shape_pixel_threshold': 128, 'shape_joint_weight': 0.25,
               'shape_image_size': 128, 'shape_max_opening': 0.045,
               'pick_radius': 0.02, 'z_percentile': 95.0}
     published = []

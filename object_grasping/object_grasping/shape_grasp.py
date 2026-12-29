@@ -18,7 +18,7 @@ import numpy as np
 @dataclass
 class ShapeImage:
     image: np.ndarray  # size x size uint8 grayscale height image
-    mask: np.ndarray  # size x size bool, pixels that received at least one point
+    mask: np.ndarray  # size x size bool, pixels with a point or in a filled small gap
     origin_tool: tuple  # (x, y) [m] of the top-left corner of pixel (0, 0) in tool0
     metres_per_pixel: float
     num_points: int
@@ -59,23 +59,33 @@ class ShapeGraspResult:
     mass_center_px: tuple = None
     rejected_long: int = 0
     contour_mask: object = None  # bool mask the contours were extracted from
-    threshold: int = 170  # pixel values below this were ignored for the contour
+    threshold: int = 128  # pixel values below this were ignored for the contour
     close_iterations: int = 2  # morphological closing applied to the contour mask
 
 
-def build_shape_image(points_tool, size=128, padding_fraction=0.10):
+def build_shape_image(points_tool, size=128, padding_fraction=0.10, height_range=0.03):
     """Render points_tool (Nx3 [m] in tool0) as a ShapeImage seen from above.
 
     The projection is parallel onto the tool0 x/y plane. The square extent is the
-    (padded) bounding box of the points, so the aspect ratio is preserved. Per
+    (padded) bounding box of the points down to the black level, so the aspect
+    ratio is preserved. Per
     pixel the highest point (smallest tool0 z, since tool0 +z points down) wins.
-    Heights are scaled so the closest 2% of points are white (255) and the
-    farthest 2% (and beyond) are black (0); empty pixels stay black.
+    Gray values are absolute heights: white (255) is the top of the object, black
+    (0) is height_range [m] below it and lower. The top is the height that 2% of
+    the pixels exceed, so single stray points do not shift it. Empty pixels stay
+    black.
+
+    A camera pixel can cover more than one shape pixel, which leaves empty rows
+    and columns between the points. Such gaps (up to two pixels) take the height
+    of their highest neighbour; the outline does not grow.
     """
     points = np.asarray(points_tool, dtype=np.float64).reshape(-1, 3)
     points = points[np.isfinite(points).all(axis=1)]
     if len(points) == 0:
         raise ValueError('no points in the tool0 object cloud')
+    # Points below the black level say nothing about the shape. Left in, stray ones at the
+    # mask's border (floor beside a table) would stretch the extent and shrink the object.
+    points = points[points[:, 2] <= np.percentile(points[:, 2], 2.0) + float(height_range)]
     xy = points[:, :2]
     low, high = xy.min(axis=0), xy.max(axis=0)
     span = float(max(high[0] - low[0], high[1] - low[1]))
@@ -91,21 +101,22 @@ def build_shape_image(points_tool, size=128, padding_fraction=0.10):
     vs = np.clip(np.floor(uv[:, 1]).astype(int), 0, int(size) - 1)
     depth = np.full((int(size), int(size)), np.inf)
     np.minimum.at(depth, (vs, us), points[:, 2])
-    mask = np.isfinite(depth)
+    hit = np.isfinite(depth)
+    z_top = np.percentile(depth[hit], 2.0)
+
+    kernel = np.ones((3, 3), np.uint8)
+    mask = cv2.morphologyEx(hit.astype(np.uint8), cv2.MORPH_CLOSE, kernel).astype(bool)
+    gaps = mask & ~hit
+    depth[gaps] = cv2.erode(depth, kernel)[gaps]  # smallest z of the 3x3 neighbourhood
 
     image = np.zeros((int(size), int(size)), dtype=np.uint8)
-    z_values = depth[mask]
-    z_top, z_bottom = np.percentile(z_values, [2.0, 98.0])
-    if z_bottom > z_top:
-        scaled = np.clip((z_bottom - depth[mask]) / (z_bottom - z_top), 0.0, 1.0)
-        image[mask] = np.round(scaled * 255.0).astype(np.uint8)
-    else:
-        image[mask] = 255
+    scaled = np.clip(1.0 - (depth[mask] - z_top) / float(height_range), 0.0, 1.0)
+    image[mask] = np.round(scaled * 255.0).astype(np.uint8)
     return ShapeImage(image=image, mask=mask, origin_tool=(float(origin[0]), float(origin[1])),
                       metres_per_pixel=float(metres_per_pixel), num_points=int(len(points)))
 
 
-def threshold_mask(shape, threshold=170):
+def threshold_mask(shape, threshold=128):
     """Bool mask of shape pixels at or above threshold (ignored for contours below it).
 
     A threshold of 0 (or None) keeps every pixel that received a point.
@@ -286,8 +297,8 @@ def generate_candidates(shape, polygons, max_opening=0.045, contour_mask=None,
 
 
 def detect_shape_grasp(points_tool, size=128, epsilon_fraction=0.02, max_opening=0.045,
-                       padding_fraction=0.10, threshold=170, close_iterations=2,
-                       center_weight=1.0):
+                       padding_fraction=0.10, threshold=128, close_iterations=2,
+                       center_weight=1.0, height_range=0.03):
     """Full shape pipeline: tool0 points -> scored grasp candidates.
 
     Only shape-image pixels with a value >= threshold are considered for the
@@ -297,7 +308,8 @@ def detect_shape_grasp(points_tool, size=128, epsilon_fraction=0.02, max_opening
     objects still yield one solid silhouette; the height image itself and the
     underlying points are left unchanged.
     """
-    shape = build_shape_image(points_tool, size=size, padding_fraction=padding_fraction)
+    shape = build_shape_image(points_tool, size=size, padding_fraction=padding_fraction,
+                              height_range=height_range)
     mask = threshold_mask(shape, threshold)
     if not mask.any():
         raise ValueError(f'no shape pixels at or above the pixel threshold {int(threshold)}')

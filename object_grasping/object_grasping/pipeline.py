@@ -93,7 +93,7 @@ class GraspPipeline:
         try:
             self.shape_pixel_threshold = int(node.p('shape_pixel_threshold'))
         except Exception:
-            self.shape_pixel_threshold = 170
+            self.shape_pixel_threshold = 128
         try:
             self.shape_joint_weight = float(node.p('shape_joint_weight'))
         except Exception:
@@ -214,9 +214,10 @@ class GraspPipeline:
             shape_result = detect_shape_grasp(
                 wrist.points_tool,
                 size=self._shape_param('shape_image_size', 128),
+                height_range=self._shape_param('shape_height_range', 0.03),
                 epsilon_fraction=float(self.shape_contour_epsilon),
                 max_opening=self._shape_param('shape_max_opening', 0.045),
-                threshold=int(getattr(self, 'shape_pixel_threshold', 170)),
+                threshold=int(getattr(self, 'shape_pixel_threshold', 128)),
                 close_iterations=self._shape_param('shape_close_iterations', 2),
                 center_weight=self.shape_center_weight)
         except ValueError as error:

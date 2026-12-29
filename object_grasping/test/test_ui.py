@@ -66,16 +66,16 @@ def test_center_weight_updates_the_frozen_shape_and_published_pick_pose(monkeypa
 
 
 def test_draw_shape_result_fills_sparse_gaps_for_display():
-    # 30x20 mm slab sampled every ~0.6 mm: points land only every ~2 shape
-    # pixels, as with the sparse cloud of a small object.
-    xs = np.arange(-0.015, 0.015 + 1e-9, 0.0006)
-    ys = np.arange(-0.010, 0.010 + 1e-9, 0.0006)
+    # 30x20 mm slab sampled every 0.95 mm: some gaps are three shape pixels wide,
+    # wider than the gaps the shape image fills itself.
+    xs = np.arange(-0.015, 0.015 + 1e-9, 0.00095)
+    ys = np.arange(-0.010, 0.010 + 1e-9, 0.00095)
     xx, yy = np.meshgrid(xs, ys)
     points = np.column_stack((xx.ravel(), yy.ravel(), np.full(xx.size, 0.2)))
     result = detect_shape_grasp(points)
     # The raw shape image really is perforated inside the silhouette.
     missing = result.contour_mask & ~result.shape.mask
-    assert missing.sum() > 1000
+    assert missing.sum() > 500
     rendered = draw_shape_result(result)
     interior = rendered[result.contour_mask]
     # No empty (black) lines remain inside the displayed silhouette, while

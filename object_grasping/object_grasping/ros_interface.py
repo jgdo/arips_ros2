@@ -290,8 +290,12 @@ class GraspNode(Node):
             ('shape_image_size', 128),
             ('shape_max_opening', 0.045),
             ('shape_contour_epsilon', 0.02),
-            # shape-image pixels below this value are ignored for the contour
-            ('shape_pixel_threshold', 170),
+            # white (255) in the shape image is the top of the object, black (0) this far [m]
+            # below it and lower
+            ('shape_height_range', 0.03),
+            # shape-image pixels below this value are ignored for the contour;
+            # 128 is 1.5 cm below the top
+            ('shape_pixel_threshold', 128),
             # 3x3 morphological closings of the contour mask; closes 1-2 px
             # gaps from sparse clouds on small objects (0 disables)
             ('shape_close_iterations', 2),

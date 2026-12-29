@@ -425,13 +425,14 @@ class MainWindow(QMainWindow):
         self.pixel_threshold.setRange(0, 255)
         self.pixel_threshold.setSingleStep(5)
         try:
-            threshold = int(getattr(pipeline, 'shape_pixel_threshold', 170))
+            threshold = int(getattr(pipeline, 'shape_pixel_threshold', 128))
         except (TypeError, ValueError):
-            threshold = 170
+            threshold = 128
         self.pixel_threshold.setValue(min(255, max(0, threshold)))
         self.pixel_threshold.setToolTip(
             'Shape-image pixel threshold: pixels with a value below this are ignored '
-            'when extracting the contour')
+            'when extracting the contour. 255 is the top of the object, 0 is 3 cm below it '
+            '(shape_height_range), so 128 keeps the upper 1.5 cm')
         self.center_weight = QDoubleSpinBox()
         self.center_weight.setRange(0.0, 100.0)
         self.center_weight.setSingleStep(0.1)
@@ -856,7 +857,7 @@ class MainWindow(QMainWindow):
                 parts = selected.score_parts
                 self.shape_view.text = (
                     f'{len(shape_result.candidates)} candidates | thr '
-                    f'{getattr(shape_result, "threshold", 170)} | score '
+                    f'{getattr(shape_result, "threshold", 128)} | score '
                     f'{selected.score:.1f} (angle {parts["angle"]:.0f}, centre '
                     f'{parts["center"]:.0f}, length {parts["length"]:.0f}, joint '
                     f'{parts.get("joint", 0.0):.0f} '
