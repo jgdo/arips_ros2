@@ -101,8 +101,8 @@ def describe_dock(dock):
         f'Stand-off, {dock.gap:.3f} m gap to the edge'
     text += (f' | x {dock.x:.3f} y {dock.y:.3f} m, {np.degrees(dock.yaw):.1f} deg in the map | '
              f'object {dock.distance:.3f} m behind the edge')
-    if dock.shift > 0.005:
-        text += f' | {dock.shift:.2f} m beside the object, the edge ends there'
+    if abs(dock.left) > 0.005:
+        text += f', {abs(dock.left):.3f} m to the {"left" if dock.left > 0 else "right"}'
     if dock.rejected:
         text += ' | not used: ' + '; '.join(dock.rejected)
     return text
@@ -113,6 +113,22 @@ def describe_arrival(dock, arrival):
     return (f'{"Docked" if dock.docked else "At the table"} | gap {arrival.gap:.3f} m, turned '
             f'{np.degrees(arrival.turn):.1f} deg | object {arrival.ahead:.3f} m in front, '
             f'{abs(arrival.left):.3f} m to the {side}')
+
+
+def describe_first_pose(result):
+    x, y, z = result.plan.first_xyz
+    text = (f'At the first stereo pose | tool0 at ({x:.3f}, {y:.3f}, {z:.3f}) m, '
+            f'{result.error * 1000:.1f} mm from the target, {result.height:.3f} m above the object')
+    if result.plan.flipped:
+        text += ' | elbow flipped'
+    return f'{text} | WARNING: {result.note}' if result.note else text
+
+
+def draw_window(image, window):
+    """Frame of the crop (x, y, w, h) of Detect again in a copy of the image."""
+    x, y, w, h = window
+    return cv2.rectangle(image.copy(), (x, y), (x + w - 1, y + h - 1), (0, 200, 255),
+                         max(2, image.shape[0] // 200))
 
 
 def describe_table(table):
@@ -444,9 +460,18 @@ class MainWindow(QMainWindow):
         self.drive_button = QPushButton('3 Drive and dock')
         self.drive_button.setToolTip('Tilt the Kinect straight down and drive to the dock pose. '
                                      'THE ROBOT MOVES; Stop cancels the drive')
+        self.again_button = QPushButton('4 Detect again')
+        self.again_button.setToolTip('At the table: tilt the Kinect straight down and find the '
+                                     'object again around its stored position')
+        self.stereo_button = QPushButton('5 First stereo pose')
+        self.stereo_button.setToolTip('Move the arm to the first stereo pose above the object, '
+                                      'as Move to pre-grasp does first. THE ARM MOVES')
         self._disable_table_steps()
         self.status = QLabel('Loading grasp model ...')
         self.status.setWordWrap(True)
+        # Room for two lines, so that the buttons (Stop!) do not move with the text
+        self.status.setMinimumHeight(2 * self.status.fontMetrics().lineSpacing())
+        self.status.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         views = QHBoxLayout()
         views.addWidget(self.kinect_view, 3)
@@ -467,6 +492,8 @@ class MainWindow(QMainWindow):
         steps.addWidget(self.table_button)
         steps.addWidget(self.dock_button)
         steps.addWidget(self.drive_button)
+        steps.addWidget(self.again_button)
+        steps.addWidget(self.stereo_button)
         steps.addStretch(1)
         shape_controls = QHBoxLayout()
         shape_controls.addWidget(QLabel('Contour eps:'))
@@ -503,6 +530,8 @@ class MainWindow(QMainWindow):
         self.table_button.clicked.connect(self._find_table)
         self.dock_button.clicked.connect(self._find_dock_pose)
         self.drive_button.clicked.connect(self._drive_and_dock)
+        self.again_button.clicked.connect(self._detect_again)
+        self.stereo_button.clicked.connect(self._first_stereo_pose)
         self.move_button.clicked.connect(self._move)
         self.pick_button.clicked.connect(self._pick)
         self.release_button.clicked.connect(self._release)
@@ -555,7 +584,10 @@ class MainWindow(QMainWindow):
 
     def _live(self):
         self._show_live_images()
-        self.pipeline.clear_table()
+        if self._arrived:
+            self._enable_arm_steps()
+        else:
+            self.pipeline.clear_table()
         self._on_progress('Live view')
 
     # ---- actions ------------------------------------------------------------------------
@@ -634,6 +666,16 @@ class MainWindow(QMainWindow):
         self.table_button.setEnabled(False)
         self.dock_button.setEnabled(False)
         self.drive_button.setEnabled(False)
+        self.again_button.setEnabled(False)
+        self.stereo_button.setEnabled(False)
+
+    @property
+    def _arrived(self):
+        return getattr(self.pipeline, 'arrived', False)
+
+    def _enable_arm_steps(self, detected=False):
+        self.again_button.setEnabled(self._arrived)
+        self.stereo_button.setEnabled(self._arrived and detected)
 
     def _find_table(self):
         if self.worker.run('find table', self.pipeline.find_table):
@@ -646,6 +688,17 @@ class MainWindow(QMainWindow):
     def _drive_and_dock(self):
         if self._run_motion('drive', self.pipeline.drive_and_dock):
             self._show_live_images()
+
+    def _detect_again(self):
+        if self._run_motion('detect again', self.pipeline.detect_again,
+                            stage=self.worker.stage.emit):
+            self._show_live_images()
+
+    def _first_stereo_pose(self):
+        if self._run_motion('first stereo pose', self.pipeline.move_to_first_stereo_pose):
+            self._disable_table_steps()
+            self.move_button.setEnabled(False)
+            self.pick_button.setEnabled(False)
 
     def _move(self):
         if self._run_motion('move', self.pipeline.move_to_pregrasp_and_match,
@@ -730,9 +783,15 @@ class MainWindow(QMainWindow):
     def _show_detection(self, detection):
         image = overlay_masks(detection.image, detection.masks, detection.selected,
                               offset=detection.crop[:2])
+        offset = getattr(detection, 'offset', None)
+        if offset is not None:
+            image = draw_window(image, detection.crop)
         self.kinect_view.set_image(image)
         text = f'{len(detection.masks)} instance(s), selected score ' \
                f'{detection.scores[detection.selected]:.2f}'
+        if offset is not None:
+            text += (f' | {np.linalg.norm(offset):.3f} m from the stored position '
+                     f'({offset[0]:+.3f} ahead, {offset[1]:+.3f} left, {offset[2]:+.3f} up)')
         targets = detection.targets
         if targets is not None:
             pre, pg = targets.preliminary, targets.pre_grasp
@@ -852,6 +911,9 @@ class MainWindow(QMainWindow):
         if name == 'detection':
             self.frozen = True
             self._show_detection(result)
+        elif name == 'window':
+            self.frozen = True
+            self.kinect_view.set_image(draw_window(*result))
         elif name == 'correspondence':
             self._show_wrist(result, correspondence_only=True)
         elif name == 'grasp':
@@ -859,10 +921,11 @@ class MainWindow(QMainWindow):
 
     def _on_finished(self, name, result):
         self.stop_button.setEnabled(False)
-        if name in ('detect', 'select'):
+        if name in ('detect', 'select', 'detect again'):
             self._show_detection(result)
             self.move_button.setEnabled(result.targets is not None)
-            self.table_button.setEnabled(result.targets is not None)
+            self.table_button.setEnabled(result.targets is not None and not self._arrived)
+            self._enable_arm_steps(detected=result.targets is not None)
         elif name == 'find table':
             self._show_table(result)
             self.table_button.setEnabled(True)
@@ -874,6 +937,11 @@ class MainWindow(QMainWindow):
             self.drive_button.setEnabled(True)
         elif name == 'drive':
             self._on_progress(describe_arrival(self.pipeline.dock, result))
+            self._enable_arm_steps()
+        elif name == 'first stereo pose':
+            self._on_progress(describe_first_pose(result))
+            self.move_button.setEnabled(True)
+            self._enable_arm_steps(detected=True)
         elif name in ('move', 'grasp'):
             self._show_wrist(result)
             self.move_button.setEnabled(True)
@@ -907,6 +975,13 @@ class MainWindow(QMainWindow):
         if name in ('detect', 'select') and detection is not None:
             self._show_detection(detection)
             self.move_button.setEnabled(detection.targets is not None)
+            self._enable_arm_steps(detected=detection.targets is not None)
+            self.status.setText(f'{name} failed: {error}')
+        elif name == 'detect again':
+            self._enable_arm_steps()
+        elif name == 'first stereo pose':
+            self.move_button.setEnabled(True)
+            self._enable_arm_steps(detected=True)
         elif name == 'find table':
             self._show_detection(detection)
             self.table_button.setEnabled(True)
@@ -928,8 +1003,11 @@ class MainWindow(QMainWindow):
     def _on_stopped(self, message):
         # A partial move makes the old stereo views unsuitable for another pick.
         self.pipeline.wrist = self.pipeline.pick_pose = None
-        self.pipeline.clear_table()
         self._disable_table_steps()
+        if self._arrived:
+            self._enable_arm_steps()
+        else:
+            self.pipeline.clear_table()
         self.stop_button.setEnabled(False)
         self.detect_and_pick_button.setEnabled(True)
         self.move_button.setEnabled(False)

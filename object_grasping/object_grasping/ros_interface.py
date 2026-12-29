@@ -229,13 +229,19 @@ class GraspNode(Node):
             ('costmap_timeout_s', 3.0),
             # Object to table edge. From dock_min_edge_distance on, the robot front goes to the
             # edge. For a closer object the robot stops with it standoff_object_distance in
-            # front of the robot. The arm reaches both stereo poses from 0.035 to 0.245 m.
-            ('dock_min_edge_distance', 0.08),
-            ('standoff_object_distance', 0.12),
+            # front of the robot. The difference of both is the smallest gap to the edge, 4 cm
+            # is tested with Nav2. The arm reaches both stereo poses from 0.01 to 0.23 m.
+            ('dock_min_edge_distance', 0.10),
+            ('standoff_object_distance', 0.14),
             ('max_edge_distance', 0.20),
+            # Wanted y of the object in base_link: the arm has more room on the right side. The
+            # end of the edge or an obstacle can give another value.
+            ('object_lateral_offset', -0.045),
             ('navigate_action', '/navigate_to_pose'),
             ('dock_behavior_tree', 'NavigateAndDock'),
             ('drive_timeout_s', 180.0),
+            # Detect again searches this far [m] to each side of the stored object position
+            ('redetect_window', 0.30),
             # joint_2 to joint_4 against reset_state [rad]. The slider may have any height:
             # the folded arm stays inside the footprint and does not reach over a table.
             ('folded_tolerance', 0.1),
@@ -523,6 +529,10 @@ class GraspNode(Node):
         rotation, translation = self._lookup_exact(frame, self.p('robot_frame'))
         return (float(translation[0]), float(translation[1]),
                 math.atan2(rotation[1, 0], rotation[0, 0]))
+
+    def tool_position(self):
+        """xyz of the tool in the base frame now."""
+        return self._lookup_exact(self.p('base_frame'), self.p('tool_frame'))[1]
 
     def _lookup_exact(self, target, source, stamp=None):
         """Like lookup, but never falls back to another time; None = now."""

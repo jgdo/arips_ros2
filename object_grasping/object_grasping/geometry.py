@@ -38,6 +38,23 @@ def mask_to_points(mask, depth_m, K, crop_offset=(0, 0), min_depth=0.1, max_dept
     return np.column_stack((x, y, z))
 
 
+def object_window(position, K, half_size, width, height):
+    """Square crop (x, y, w, h) of an image around a position in its camera optical frame.
+
+    It reaches half_size [m] to each side at the depth of the position and ends at the image
+    border. None if the position itself is not in the image.
+    """
+    x, y, z = position
+    if z <= 0:
+        return None
+    u, v = K[0, 0] * x / z + K[0, 2], K[1, 1] * y / z + K[1, 2]
+    if not (0 <= u < width and 0 <= v < height):
+        return None
+    half = K[0, 0] * half_size / z
+    x0, y0 = max(0, round(u - half)), max(0, round(v - half))
+    return x0, y0, min(width, round(u + half)) - x0, min(height, round(v + half)) - y0
+
+
 def depth_to_meters(depth):
     """Convert a 16UC1 depth image in mm (or a 32FC1 image in m) to float meters."""
     if depth.dtype == np.uint16:

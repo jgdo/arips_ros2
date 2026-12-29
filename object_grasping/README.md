@@ -75,7 +75,8 @@ ros2 service call /component_manager/start_component \
 
 `show_markers.py` shows the table edges and the dock pose in the Gazebo window too. The
 simulated robot has no wrist camera, so **Move to pre-grasp** and the steps after it do not
-work there.
+work there. **5 First stereo pose** does the first arm motion of it and needs MoveIt. Stereo, wrist
+matching and grabbing are untested in simulation.
 
 ## UI workflow
 
@@ -99,10 +100,11 @@ work there.
    Nav2's global costmap, and also moves nothing. It takes the free edge closest to the
    object that the arm reaches and where the robot fits, and gives the reason for each edge
    it does not use. The robot faces the edge with the object in front of it, or a little beside
-   it near a corner. There are two kinds:
-   - *Dock* (blue): the object is 0.08 to 0.20 m behind the edge. The robot front goes to the edge.
+   it near a corner. If there is room, the object is 4.5 cm to the right of the robot's middle,
+   where the arm moves more freely. There are two kinds:
+   - *Dock* (blue): the object is 0.10 to 0.20 m behind the edge. The robot front goes to the edge.
    - *Stand-off* (orange): the object is closer to the edge. The robot stops with the object
-     0.12 m in front of it, so a gap to the table remains.
+     0.14 m in front of it, so a gap of at least 4 cm to the table remains.
 
    If the robot has moved since **1 Find table**, detect the object again.
 
@@ -114,6 +116,17 @@ work there.
    and waits until the robot stands still. After a drive the detection is no longer valid; only
    the table and the object position in the map are kept. After a stopped or failed drive,
    detect the object again.
+
+   Click **4 Detect again** at the table. It looks from straight above for the same prompt in a
+   window of 0.3 m to each side of the stored position (blue frame) and takes the closest hit. The
+   status line shows how far the object is from the stored position. If it fails, click it again.
+   With the arm unfolded it refuses, because the arm can hide the object; **Reset arm**
+   first. Your own crop rectangle is neither used nor changed.
+
+   Click **5 First stereo pose** to move the arm to the first of the two stereo poses above the
+   object. **The arm moves**, without the wrist camera, stereo services or claw. **Move to
+   pre-grasp** goes on from here or does both. MoveIt does not know the table. Click **Reset
+   arm** before driving away; it opens the claw first.
 3. Click **Move to pre-grasp** to capture the two `xyz_stereo` wrist views,
    match the object in the wrist image via `/match_correspondence`, predict a
    grasp and compute the 3D `/object_grasping/pick_pose`. If the requested
@@ -148,7 +161,7 @@ result becomes available. If a stage fails, the UI keeps the completed
 overlays, reports the error and skips the remaining stages.
 
 Click **Stop** to interrupt **Detect and pick**, **Move to pre-grasp**,
-**Pick**, **Release**, **Reset arm**, **Search view**, or **3 Drive and dock**. This skips any
+**Pick**, **Release**, **Reset arm**, **Search view**, and the steps 3 to 5. This skips any
 remaining steps, cancels this UI's active MoveIt or navigation goal, or commands a moving claw or Kinect
 to hold its measured position. The button does not stop motions started by other nodes.
 
@@ -175,13 +188,15 @@ to hold its measured position. The button does not stop motions started by other
   organized cloud on `table_cloud_topic`, `/kinect/points2`) or `depth` (undistorted depth
   image on `table_depth_topic` with `table_info_topic`, used in Gazebo). The edges are
   published on `~/table_markers` in `base_link`.
-  **2 Dock pose** uses `dock_min_edge_distance` (`0.08`), `standoff_object_distance` (`0.12`),
-  `max_edge_distance` (`0.20`), `footprint` (as in `nav2.yaml`), `map_frame`, `costmap_service`
+  **2 Dock pose** uses `dock_min_edge_distance` (`0.10`), `standoff_object_distance` (`0.14`),
+  `max_edge_distance` (`0.20`), `object_lateral_offset` (`-0.045`, wanted y of the object in
+  `base_link`), `footprint` (as in `nav2.yaml`), `map_frame`, `costmap_service`
   and `costmap_footprint_topic`. A larger change of the map pose than `max_moved_distance`
   (`0.02`) or `max_moved_angle` (2 deg) counts as moved. **3 Drive and dock** uses
   `navigate_action`, `dock_behavior_tree` (`NavigateAndDock`; a stand-off uses the default tree),
   `drive_timeout_s` (`180`), `docked_tilt` (-90 deg) and `folded_tolerance` (`0.1` rad). The result is on `~/dock_pose`, the pose
-  of `arips_wheel_center` in the map, and in `~/table_markers`.
+  of `arips_wheel_center` in the map, and in `~/table_markers`. **4 Detect again** uses
+  `redetect_window` (`0.30` m to each side).
 
 ## Tests
 

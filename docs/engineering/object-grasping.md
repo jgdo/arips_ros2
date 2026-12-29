@@ -39,10 +39,16 @@
   [show_markers.py](../../arips_gazebo/scripts/show_markers.py) appear in the GUI but not in
   the simulated camera images.
 - **Reach at a table.** From the URDF and the MoveIt limits, with the default pre-grasp yaw and
-  without collisions, the arm reaches both stereo poses when the object is 0.035 to 0.245 m
-  in front of the robot front. With 3 cm of error forwards and sideways, 0.075 to 0.21 m remain.
-  The parameters `dock_min_edge_distance`, `standoff_object_distance` and `max_edge_distance` follow
-  from this.
+  MoveIt's self-collision check, the arm reaches both stereo poses when the object is 0.04 to
+  0.24 m in front of the robot front (straight ahead), or 0.01 to 0.23 m with the object 4.5 cm to
+  the right. Being reachable is not enough. With the object 0.12 m straight ahead, 3 cm of position error
+  leave a joint 2 degrees from its limit; 0.14 m ahead and 4.5 cm to the right leave 12 degrees. The
+  arm motion is also shorter to the right. `standoff_object_distance` and `object_lateral_offset`
+  follow from this. `dock_min_edge_distance` is smaller by the smallest gap to the table that was
+  tested with Nav2 (4 cm); change both together.
+- The two directions tried for the first stereo view (toward the robot and away from it) are enough.
+  On a grid of 0.03 to 0.25 m ahead and 0.15 m to both sides, they work at every position where the
+  pre-grasp pose itself is reachable, without changing the elbow side.
 - **Reading a Nav2 costmap once.** The latched `/global_costmap/costmap` is the last *full* map;
   changes since then were only sent as updates. Use the service `/global_costmap/get_costmap`. Its
   stamp is always the current time, even when the costmap has stopped. A new message on
@@ -59,3 +65,11 @@
 - **Closing the UI must cancel its goals.** The default signal handling of rclpy shuts ROS down
   first, and Nav2 would drive on. [app.py](../../object_grasping/object_grasping/app.py) handles
   the signals itself. Nothing cancels the drive if the process is killed.
+- **Detecting from above.** In Gazebo the position error against the true cube is 3 to 4 mm at
+  -90 degrees, compared to up to 8 mm in the search view. The stored position
+  is the mean of all visible points, so its height differs by several millimetres between the views.
+- **MoveIt stops within its goal tolerance.** `joint_goal_tolerance` (0.005) also applies to the
+  slider in metres, so the tool ends up to 5 mm above or below the target.
+- **Arm motion between the folded and the first stereo pose.** In Gazebo the claw stayed at least
+  11 cm above the table and 8 cm from a 4 cm cube, in both directions. MoveIt does not know
+  the table or objects on it, so nothing guarantees this for taller objects.

@@ -14,10 +14,12 @@ from sensor_msgs_py.point_cloud2 import read_points_numpy
 
 from object_grasping.geometry import (
     compute_grasp_targets, compute_pick_pose, compute_shape_pick_pose, depth_to_meters,
-    mask_to_points, points_in_mask, transform_points)
+    mask_to_points, object_window, points_in_mask, transform_points)
 from object_grasping.ros_interface import RosError, check_stop, tool_down_offset
 from object_grasping.scara_ik import select_common_branch, select_stereo_plan
 from object_grasping.table import TableError, choose_dock_pose, find_table
+
+MAX_TOOL_ERROR = 0.01  # [m] at the first stereo pose
 
 
 @dataclass
@@ -36,6 +38,7 @@ class Detection:
     yaw: float = 0.0
     points: np.ndarray = None  # Nx3 points of the selected object in the base frame
     camera_pose: tuple = None  # (R, t) of camera_frame in the base frame
+    offset: np.ndarray = None  # Detect again: from the stored position to the object, base frame
 
     @property
     def crop_image(self):
@@ -57,6 +60,14 @@ class WristView:
     tool_pose: tuple = None  # (R, t) of tool0 in the base frame at capture
     points_object_base: np.ndarray = None  # mask-filtered cloud points in the base frame
     points_tool: np.ndarray = None  # the same points in the tool0 frame
+
+
+@dataclass
+class FirstStereoPose:
+    plan: object  # scara_ik.StereoPlan
+    error: float  # [m] of the tool from plan.first_xyz, measured with TF
+    height: float  # [m] of the tool above the object
+    note: str = ''  # e.g. pre-grasp lowered because of the slider height limit
 
 
 @dataclass
@@ -89,9 +100,11 @@ class GraspPipeline:
             self.shape_joint_weight = 0.25
         self.shape_center_weight = self._shape_param('shape_center_weight', 1.0)
         self.detection = None
+        self.prompt = ''  # of the last Detect, for Detect again
         self.table = None  # table.Table the detected object stands on, in the base frame
         self.map_table = None  # the same in the map, valid while the robot drives
-        self.map_pose = None  # (R, t) of the base frame in the map when the table was seen
+        self.map_pose = None  # (R, t) of the base frame in the map when the table (after the
+        # drive: the object) was seen
         self.map_error = ''  # why the two are missing
         self.dock = None  # table.DockPose in the map
         self.arrived = False  # the robot stands at the dock pose
@@ -364,6 +377,11 @@ class GraspPipeline:
     def detect(self, image, crop, prompt, progress=lambda text: None, stop=None):
         """Segment prompt in the crop (x, y, w, h) of the frozen image and compute targets."""
         self.clear_table()
+        self.prompt = prompt
+        return self._detect(image, crop, prompt, progress, stop)
+
+    def _detect(self, image, crop, prompt, progress, stop, choose=lambda detection: 0):
+        """choose: gives the index of the instance to use."""
         self.detection = None
         self.wrist = self.pick_pose = None
         check_stop(stop)
@@ -389,13 +407,17 @@ class GraspPipeline:
             image=image, crop=crop, masks=segmentation.masks, scores=segmentation.scores,
             boxes=segmentation.boxes, depth_m=depth_m, K=K,
             camera_frame=depth_header.frame_id, stamp=depth_header.stamp)
-        self.select(0)
+        self._select(choose(self.detection))
         return self.detection
 
     def select(self, index):
         """Use instance index as the object and (re)compute and publish its grasp targets."""
+        if not self.arrived:  # at the table, the robot stays there for another object too
+            self.clear_table()
+        return self._select(index)
+
+    def _select(self, index):
         self.wrist = self.pick_pose = None
-        self.clear_table()
         detection = self.detection
         detection.selected = index
         detection.targets = None
@@ -411,6 +433,8 @@ class GraspPipeline:
         detection.targets = compute_grasp_targets(
             detection.points, z_percentile=p('z_percentile'), pregrasp_offset=p('pregrasp_offset'))
         detection.yaw = p('pregrasp_yaw')
+        if self.arrived:
+            detection.offset = detection.points.mean(axis=0) - self._stored_position()
         self.node.publish_targets(detection.targets.preliminary, detection.targets.pre_grasp,
                                   detection.yaw)
         return detection
@@ -470,7 +494,8 @@ class GraspPipeline:
         try:
             dock = choose_dock_pose(
                 self.map_table, node.footprint(), costmap, p('dock_min_edge_distance'),
-                p('standoff_object_distance'), p('max_edge_distance'))
+                p('standoff_object_distance'), p('max_edge_distance'),
+                p('object_lateral_offset'))
         except TableError as error:
             raise RosError(str(error)) from error
         self.dock = dock
@@ -518,6 +543,65 @@ class GraspPipeline:
         self.arrived = True
         return arrival
 
+    def _stored_position(self):
+        """The object position in the map as seen from the robot at map_pose."""
+        rotation, translation = self.map_pose
+        return (self.map_table.object_position - translation) @ rotation
+
+    def detect_again(self, progress=lambda text: None, stage=lambda name, result: None,
+                     stop=None):
+        """Detect the object from above in a window around its stored position. Several hits:
+        the closest one counts. After a failure this can be repeated."""
+        if not self.arrived:
+            raise RosError('Drive to the table first')
+        node, p = self.node, self.node.p
+        self.detection = self.wrist = self.pick_pose = None
+        progress('Checking the arm and the robot position ...')
+        node.check_arm_folded()  # else it hides the object
+        problem = self.dock.arrival_problem(self.dock.arrival(
+            *node.robot_pose(p('map_frame')), node.footprint(), self.map_table.object_position))
+        if problem:
+            raise RosError(f'The robot is no longer in place at the table: {problem}')
+        progress('Tilting the Kinect straight down ...')
+        node.tilt_kinect(p('docked_tilt'), stop=stop)
+        frame = node.kinect.latest()
+        self.map_pose = node.base_in_map(frame.header.stamp)
+        stored = self._stored_position()
+        # Through the color camera: the depth camera sees more and has another position
+        rotation, translation = node.lookup(
+            p('base_frame'), frame.header.frame_id, frame.header.stamp)
+        height, width = frame.image.shape[:2]
+        K, (info_height, info_width) = node.camera_matrix()
+        K = np.diag((width / info_width, height / info_height, 1.0)) @ K
+        size = p('redetect_window')
+        window = object_window((stored - translation) @ rotation, K, size, width, height)
+        if window is None:
+            raise RosError('The stored object position is outside the Kinect image')
+        stage('window', (frame.image, window))
+
+        def closest(detection):
+            rotation, translation = node.lookup(
+                p('base_frame'), detection.camera_frame, detection.stamp)
+            found = [mask_to_points(mask, detection.depth_m, detection.K, window[:2])
+                     for mask in detection.masks]
+            offsets = [transform_points(points, rotation, translation).mean(axis=0) - stored
+                       if len(points) else np.full(3, np.inf) for points in found]
+            distances = np.linalg.norm(offsets, axis=1)
+            index = int(np.argmin(distances))
+            if not np.isfinite(distances[index]):
+                raise RosError('The found object has no valid depth')
+            # The window is wider for what lies lower, e.g. on the floor
+            if np.abs(offsets[index]).max() > size:
+                raise RosError(f'The closest "{self.prompt}" is {distances[index]:.2f} m from the '
+                               'stored position')
+            return index
+
+        try:
+            return self._detect(frame.image, window, self.prompt, progress, stop, closest)
+        except Exception:
+            self.detection = None
+            raise
+
     def _check_not_moved(self):
         """The table is only known relative to the robot, and in the map only as well as the
         localization was then."""
@@ -528,7 +612,7 @@ class GraspPipeline:
         angle = abs(float(np.arctan2(turn[1, 0], turn[0, 0])))
         if distance > self.node.p('max_moved_distance') or angle > self.node.p('max_moved_angle'):
             raise RosError(f'The robot has moved by {distance:.2f} m and {np.degrees(angle):.0f} '
-                           'deg in the map since "Find table". Detect the object again')
+                           'deg in the map since the object was seen. Detect it again')
 
     def _move_joints_and_settle(self, joints, what, settle_s, elbow_sign=None, stop=None):
         self.node.move_joints(joints, what, elbow_sign=elbow_sign, stop=stop)
@@ -698,16 +782,17 @@ class GraspPipeline:
                     f'above the object')
                 node.get_logger().warning(self.pregrasp_note)
                 return plan
-        if slider_only:
+        lowest = np.array([requested[0], requested[1], floor_z])
+        # With the slider in range there, the object is out of reach sideways or ahead as well
+        if slider_only and self._slider_only_failure(lowest, yaw) is not False:
             raise RosError(
                 'The pre-grasp pose could not be reached only because of its height '
                 f'(joint_slider limit), even {min_offset * 100:.0f} cm above the object')
         raise RosError('The pre-grasp pose is unreachable')
 
-    def move_to_pregrasp_and_match(self, progress=lambda text: None,
-                                   stage=lambda name, result: None, stop=None):
-        """Take motion stereo views from an offset pose and the pre-grasp pose, find the
-        object in the wrist image there, detect a grasp on it and compute the pick pose."""
+    def _plan_stereo(self, progress, stop):
+        """Plan both stereo poses above the detected object and announce the first move;
+        returns (StereoPlan, pre-grasp xyz)."""
         detection = self.detection
         if detection is None or detection.targets is None:
             raise RosError('Nothing detected yet')
@@ -720,10 +805,9 @@ class GraspPipeline:
         if getattr(detection.targets, 'height_lowered', False) and \
                 getattr(detection.targets, 'pre_grasp_requested', None) is not None:
             pre_grasp = detection.targets.pre_grasp_requested
-        offset, settle_s = p('stereo_offset'), p('stereo_settle_s')
         progress('Calculating IK for both stereo poses ...')
         plan = self.plan_stereo_moves(
-            pre_grasp, detection.yaw, offset, stop=stop,
+            pre_grasp, detection.yaw, p('stereo_offset'), stop=stop,
             object_z=float(detection.targets.preliminary[2]))
         if plan.second_xyz is not None:
             pre_grasp = np.asarray(plan.second_xyz, dtype=np.float64)
@@ -743,6 +827,38 @@ class GraspPipeline:
         progress(
             f'Moving to the first stereo view ({plan.offset * 100:+.0f} cm along tool y)'
             f'{flip_note}{height_note} ...')
+        return plan, pre_grasp
+
+    def move_to_first_stereo_pose(self, progress=lambda text: None, stop=None):
+        """Only the first move of move_to_pregrasp_and_match, without cameras and claw; returns
+        a FirstStereoPose."""
+        if self.detection is None or self.detection.targets is None:
+            raise RosError('Nothing detected yet')
+        if self.map_pose is not None:
+            self._check_not_moved()
+        x, y, z = self.detection.targets.preliminary
+        try:
+            plan, _ = self._plan_stereo(progress, stop)
+        except RosError as error:
+            raise RosError(f'No arm motion to the object at x {x:.3f}, y {y:.3f}, z {z:.3f} m '
+                           f'from the robot: {error}') from error
+        self.node.move_joints(plan.first_joints, self._pose_label(plan.first_xyz), stop=stop)
+        settle_s = self.node.p('stereo_settle_s')
+        time.sleep(settle_s) if stop is None else stop.wait(settle_s)
+        position = self.node.tool_position()
+        error = float(np.linalg.norm(position - plan.first_xyz))
+        if error > MAX_TOOL_ERROR:
+            raise RosError(f'The arm stopped {error * 1000:.0f} mm from the first stereo pose')
+        return FirstStereoPose(plan, error, float(position[2] - z), self.pregrasp_note)
+
+    def move_to_pregrasp_and_match(self, progress=lambda text: None,
+                                   stage=lambda name, result: None, stop=None):
+        """Take motion stereo views from an offset pose and the pre-grasp pose, find the
+        object in the wrist image there, detect a grasp on it and compute the pick pose."""
+        plan, pre_grasp = self._plan_stereo(progress, stop)
+        detection, node = self.detection, self.node
+        p = node.p
+        settle_s = p('stereo_settle_s')
         self._move_joints_and_settle(
             plan.first_joints, self._pose_label(plan.first_xyz), settle_s, stop=stop)
         check_stop(stop)

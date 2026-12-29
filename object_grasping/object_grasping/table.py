@@ -41,7 +41,7 @@ START_GAP = 0.30  # [m] robot front to edge where the straight drive starts, as 
 # table itself may begin there.
 CHECK_GAP = 0.05
 END_MARGIN = 0.03  # [m] of edge on both sides of the flat robot front
-MAX_SHIFT = 0.12  # [m] sideways from the object, still in reach of the arm
+MAX_BESIDE = 0.12  # [m] of the object from the middle of the robot, still in reach of the arm
 MAX_OBJECT_GAP = 0.25  # [m] interruption of an edge by the object standing at it
 # Arrival, measured with the localization
 MAX_DOCK_GAP, MAX_DOCK_TURN = 0.03, math.radians(3.0)
@@ -189,7 +189,7 @@ class DockPose:
     docked: bool
     gap: float  # robot front to edge, 0 when docked
     distance: float  # of the object behind the edge, negative beyond it
-    shift: float  # along the edge, away from the place in front of the object
+    left: float  # of the object from the middle of the robot, negative = right
     rejected: list = field(default_factory=list)  # reasons against edges closer to the object
 
     def place(self, points, back=0.0):
@@ -530,26 +530,29 @@ def _edge_needed(footprint):
     return float(np.ptp(flat)) + 2 * END_MARGIN
 
 
-def dock_pose(edge, position, footprint, dock_min_distance, standoff_distance):
+def dock_pose(edge, position, footprint, dock_min_distance, standoff_distance,
+              lateral_offset=0.0):
     """DockPose at an edge for an object at a position.
 
     footprint: Nx2 robot outline; +x is the driving direction. An object at least
     dock_min_distance behind the edge gets a docked pose, a closer one a pose with the object
-    standoff_distance in front of the robot.
+    standoff_distance in front of the robot. lateral_offset: wanted DockPose.left; the ends of
+    the edge can give another one.
     """
     footprint = np.asarray(footprint, dtype=np.float64)
     position = np.asarray(position)[:2]
     front = footprint[:, 0].max()
     margin = min(_edge_needed(footprint) / 2, edge.length / 2)
     along = (edge.end[:2] - edge.start[:2]) / edge.length
-    wanted = float((position - edge.start[:2]) @ along)
-    used = float(np.clip(wanted, margin, edge.length - margin))
+    left = float(along @ (edge.normal[1], -edge.normal[0]))  # +-1, along to the robot's left
+    place = float((position - edge.start[:2]) @ along)
+    used = float(np.clip(place - lateral_offset * left, margin, edge.length - margin))
     distance = float((edge.start[:2] - position) @ edge.normal)
     docked = distance >= dock_min_distance
     gap = 0.0 if docked else standoff_distance - distance
     x, y = edge.start[:2] + used * along + (front + gap) * edge.normal
     return DockPose(float(x), float(y), math.atan2(-edge.normal[1], -edge.normal[0]),
-                    docked, gap, distance, abs(used - wanted))
+                    docked, gap, distance, (place - used) * left)
 
 
 def _join_at_object(edges, position):
@@ -576,8 +579,11 @@ def _join_at_object(edges, position):
 
 
 def choose_dock_pose(table, footprint, costmap, dock_min_distance, standoff_distance,
-                     max_distance):
-    """DockPose at the free edge closest to the object that the arm and the robot can reach."""
+                     max_distance, lateral_offset=0.0):
+    """DockPose at the free edge closest to the object that the arm and the robot can reach.
+
+    lateral_offset is only preferred: an obstacle leads to half of it or none on the same edge.
+    """
     position = table.object_position
     free = sorted(_join_at_object([edge for edge in table.edges if edge.kind == FREE], position),
                   key=lambda edge: edge.distance(position))
@@ -585,18 +591,20 @@ def choose_dock_pose(table, footprint, costmap, dock_min_distance, standoff_dist
         raise TableError('The table has no free edge')
     rejected = []
     for edge in free:
-        pose = dock_pose(edge, position, footprint, dock_min_distance, standoff_distance)
-        if pose.distance > max_distance:
-            reason = f'the arm reaches only {max_distance:.2f} m'
-        elif pose.shift > MAX_SHIFT:
-            reason = f'the robot would stand {pose.shift:.2f} m beside the object'
-        elif pose.docked and edge.length < _edge_needed(footprint):
-            reason = f'only {edge.length:.2f} m long'
-        else:
-            reason = costmap.obstacle_in(pose.drive_area(footprint))
-        if not reason:
-            pose.rejected = rejected
-            return pose
+        for share in (1.0, 0.5, 0.0):
+            pose = dock_pose(edge, position, footprint, dock_min_distance, standoff_distance,
+                             share * lateral_offset)
+            if pose.distance > max_distance:
+                reason = f'the arm reaches only {max_distance:.2f} m'
+            elif abs(pose.left) > MAX_BESIDE:
+                reason = f'the robot would stand {abs(pose.left):.2f} m beside the object'
+            elif pose.docked and edge.length < _edge_needed(footprint):
+                reason = f'only {edge.length:.2f} m long'
+            else:
+                reason = costmap.obstacle_in(pose.drive_area(footprint))
+            if not reason:
+                pose.rejected = rejected
+                return pose
         rejected.append(f'edge {edge.distance(position):.3f} m from the object: {reason}')
     raise TableError('No edge in reach: ' + '; '.join(rejected))
 

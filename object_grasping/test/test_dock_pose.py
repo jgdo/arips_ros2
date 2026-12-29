@@ -49,7 +49,7 @@ def test_front_at_the_edge_in_front_of_the_object():
     pose = choose((1.12, 0.1))
     assert (pose.x, pose.y, pose.yaw) == pytest.approx((1 - .094, 0.1, 0))
     assert pose.docked and pose.gap == 0 and pose.distance == pytest.approx(0.12)
-    assert pose.shift == pytest.approx(0) and pose.rejected == []
+    assert pose.left == pytest.approx(0) and pose.rejected == []
 
 
 @pytest.mark.parametrize('distance, docked', [
@@ -66,11 +66,42 @@ def test_an_object_close_to_the_edge_needs_a_gap(distance, docked):
     assert len(pose.lines(FOOTPRINT)) == len(FOOTPRINT) + 3 + (not docked)
 
 
-@pytest.mark.parametrize('y, shift', [(0.55, 0.067), (-0.75, 0.067), (0.3, 0)])
+@pytest.mark.parametrize('y, shift', [(0.55, 0.067), (-0.75, -0.067), (0.3, 0)])
 def test_the_flat_front_stays_at_the_edge_near_a_corner(y, shift):
     pose = choose((1.12, y), kinds=(FREE, BLOCKED, BLOCKED, BLOCKED))
-    assert pose.shift == pytest.approx(shift)
+    assert pose.left == pytest.approx(shift)
     assert -0.8 + .117 <= pose.y + 1e-9 and pose.y <= 0.6 - .117 + 1e-9
+
+
+@pytest.mark.parametrize('distance', [0.12, 0.02])
+@pytest.mark.parametrize('y, left', [
+    (0.1, -0.045), (0.46, -0.023), (0.5, 0.017), (0.55, 0.067), (-0.75, -0.067), (-0.7, -0.045)])
+def test_the_object_is_preferred_on_the_right_side(distance, y, left):
+    table = table_with((1 + distance, y), kinds=(FREE, BLOCKED, BLOCKED, BLOCKED))
+    costmap = Costmap(np.zeros((400, 400), np.uint8), 0.05, (-10.0, -10.0))
+    # The sides are those of the robot in any frame
+    for case in (table, table.transformed(*turned(2.0, (0.4, -0.3, 0)))):
+        pose = choose_dock_pose(case, FOOTPRINT, costmap, **LIMITS, lateral_offset=-0.045)
+        assert pose.left == pytest.approx(left, abs=1e-6)
+        arrival = pose.arrival(pose.x, pose.y, pose.yaw, FOOTPRINT, case.object_position)
+        assert arrival.left == pytest.approx(left, abs=1e-6)
+        assert not pose.arrival_problem(arrival)
+
+
+@pytest.mark.parametrize('beside, left', [
+    (0.27, -0.045), (0.24, -0.0225), (0.22, 0), (0.19, None)])
+def test_an_obstacle_reduces_the_offset(beside, left):
+    """The robot is 0.21 m wide to each side; the obstacle is this far to the left of the
+    object."""
+    costmap = Costmap(np.zeros((1000, 1000), np.uint8), 0.01, (-5.0, -5.0))
+    mark(costmap, 0.755, 0.1 + beside + 0.0025)
+    table = table_with((1.12, 0.1), kinds=(FREE, BLOCKED, BLOCKED, BLOCKED))
+    if left is None:
+        with pytest.raises(TableError, match='obstacle'):
+            choose_dock_pose(table, FOOTPRINT, costmap, **LIMITS, lateral_offset=-0.045)
+        return
+    pose = choose_dock_pose(table, FOOTPRINT, costmap, **LIMITS, lateral_offset=-0.045)
+    assert pose.left == pytest.approx(left, abs=1e-6) and pose.rejected == []
 
 
 def test_closest_edge_wins_and_others_are_explained():
@@ -98,7 +129,7 @@ def test_the_object_may_interrupt_the_edge(gap, y, shift):
             choose_dock_pose(table, FOOTPRINT, free_map(), **LIMITS)
     else:
         pose = choose_dock_pose(table, FOOTPRINT, free_map(), **LIMITS)
-        assert pose.shift == pytest.approx(shift, abs=1e-6)
+        assert abs(pose.left) == pytest.approx(shift, abs=1e-6)
 
 
 @pytest.mark.parametrize('y', [0.0, 0.3])
@@ -183,7 +214,7 @@ class MapNode(FakeNode):
     def __init__(self):
         super().__init__()
         params = {'dock_min_edge_distance': .08, 'standoff_object_distance': .12,
-                  'max_edge_distance': .2, 'max_moved_distance': .02,
+                  'max_edge_distance': .2, 'object_lateral_offset': 0.0, 'max_moved_distance': .02,
                   'max_moved_angle': math.radians(2)}
         old = self.p
         self.p = lambda name: params[name] if name in params else old(name)
