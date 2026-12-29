@@ -201,6 +201,56 @@
         </sensor>
     </gazebo>
 
+    <!-- Wrist camera. wrist_cam_link from arips.urdf.xacro is the optical frame, a Gazebo camera
+         looks along +x of its link: +x is the optical +z, +y the optical -x, +z the optical -y -->
+    <link name="wrist_cam_sensor_link" />
+    <joint name="wrist_cam_sensor_joint" type="fixed">
+        <origin xyz="0 0 0" rpy="${PI / 2} ${-PI / 2} 0" />
+        <parent link="wrist_cam_link" />
+        <child link="wrist_cam_sensor_link" />
+    </joint>
+    <gazebo reference="wrist_cam_sensor_link">
+        <sensor name="wrist_cam" type="camera">
+            <topic>wrist_cam/image</topic>
+            <frame_id>wrist_cam_link</frame_id>
+            <update_rate>30</update_rate>
+            <always_on>true</always_on>
+            <camera>
+                <camera_info_topic>wrist_cam/camera_info</camera_info_topic>
+                <!-- 69.7 deg x 51.5 deg, overridden by the intrinsics below -->
+                <horizontal_fov>1.217</horizontal_fov>
+                <image>
+                    <width>640</width>
+                    <height>480</height>
+                    <format>R8G8B8</format>
+                </image>
+                <clip>
+                    <near>0.01</near>
+                    <far>10.0</far>
+                </clip>
+                <!-- Calibration of the real camera, whose pixels are not square. The intrinsics
+                     set the rendering and K, the projection sets P. No lens distortion. -->
+                <lens>
+                    <intrinsics>
+                        <fx>459.5</fx>
+                        <fy>497.5</fy>
+                        <cx>352.5</cx>
+                        <cy>249.05</cy>
+                        <s>0</s>
+                    </intrinsics>
+                    <projection>
+                        <p_fx>459.5</p_fx>
+                        <p_fy>497.5</p_fy>
+                        <p_cx>352.5</p_cx>
+                        <p_cy>249.05</p_cy>
+                        <tx>0</tx>
+                        <ty>0</ty>
+                    </projection>
+                </lens>
+            </camera>
+        </sensor>
+    </gazebo>
+
     <ros2_control name="arips_sim" type="system">
         <hardware>
             <plugin>gz_ros2_control/GazeboSimSystem</plugin>

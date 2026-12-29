@@ -97,16 +97,17 @@
           <!-- bit 0x01 like the walls -->
           <surface><contact><collide_bitmask>0x01</collide_bitmask></contact></surface>
         </collision>
+        <!-- Same box as the collision, see scripts/generate_textures.py for the texture -->
         <visual name="visual">
           <geometry>
-            <box><size>0.7 1.45 0.05</size></box>
+            <mesh><uri>package://arips_gazebo/media/table.obj</uri></mesh>
           </geometry>
           <material>
             <ambient>1 1 1 1</ambient>
             <diffuse>1 1 1 1</diffuse>
             <pbr>
               <metal>
-                <albedo_map>package://arips_maps/assets/table_wood.png</albedo_map>
+                <albedo_map>package://arips_gazebo/media/table.jpg</albedo_map>
                 <metalness>0.0</metalness>
                 <roughness>0.7</roughness>
               </metal>
@@ -150,13 +151,21 @@
             <box><size>0.04 0.04 0.04</size></box>
           </geometry>
         </collision>
+        <!-- Same box as the collision, see scripts/generate_textures.py for the texture -->
         <visual name="visual">
           <geometry>
-            <box><size>0.04 0.04 0.04</size></box>
+            <mesh><uri>package://arips_gazebo/media/green_cube.obj</uri></mesh>
           </geometry>
           <material>
-            <ambient>0.1 0.7 0.1 1</ambient>
-            <diffuse>0.1 0.7 0.1 1</diffuse>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr>
+              <metal>
+                <albedo_map>package://arips_gazebo/media/green_cube.png</albedo_map>
+                <metalness>0.0</metalness>
+                <roughness>0.7</roughness>
+              </metal>
+            </pbr>
           </material>
         </visual>
       </link>

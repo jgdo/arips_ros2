@@ -37,6 +37,7 @@
   <exec_depend>arips_moveit_config</exec_depend>
   <exec_depend>joint_trajectory_server</exec_depend>
   <exec_depend>object_grasping</exec_depend>
+  <exec_depend>xyz_stereo</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-yaml</exec_depend>

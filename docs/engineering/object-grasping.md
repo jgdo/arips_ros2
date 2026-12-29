@@ -70,6 +70,25 @@
   is the mean of all visible points, so its height differs by several millimetres between the views.
 - **MoveIt stops within its goal tolerance.** `joint_goal_tolerance` (0.005) also applies to the
   slider in metres, so the tool ends up to 5 mm above or below the target.
+- **Wrist camera in Gazebo.** gz uses the `<lens>` `<intrinsics>` of a camera for the rendering
+  and for K, and `<projection>` for P, so unequal fx and fy work. The projected corners of the true
+  cube are within 1.5 px of the image. `/wrist_cam/image_raw` and `/wrist_cam/image_rect` carry the
+  same image. See [arips_sim.urdf.xacro](../../arips_gazebo/urdf/arips_sim.urdf.xacro).
+- **Stereo needs texture in both image directions.** On the first simulated table (wood grain in one
+  direction, plain green cube) most clouds were wrong: metres away, tilted, or with a flat cube. The
+  table and cube textures now come from
+  [generate_textures.py](../../arips_gazebo/scripts/generate_textures.py). A plain real table or
+  object may do worse than the simulation.
+- **A partly masked gripper breaks S2M2.** `xyz_stereo` finds the gripper by its missing image
+  motion, which fails on parts of the plain simulated gripper. What was left pulled the disparity to
+  zero. Masking all of it, or nothing (`blackout: false`, set in the simulation only), cured
+  the textured pairs. A low epipolar residual (0.1 px) does not mean that the cloud is right.
+- **The shape image uses absolute heights.** Stretched to the object's own height range, 1-2 mm of
+  stereo error on a flat top filled the whole gray range, and the contour lost parts of the object.
+  White is now the top, black 3 cm below it, and points below that do not count for the extent:
+  a few floor points at the mask's border had shrunk the cube to 12 of 128 pixels.
+- **Compare stereo offline with the raw images.** With the images of the compressed topic the
+  same pair gave a very different cloud; with the raw ones and the same TF, exactly the live one.
 - **Arm motion between the folded and the first stereo pose.** In Gazebo the claw stayed at least
   11 cm above the table and 8 cm from a 4 cm cube, in both directions. MoveIt does not know
   the table or objects on it, so nothing guarantees this for taller objects.

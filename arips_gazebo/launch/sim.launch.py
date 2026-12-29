@@ -149,6 +149,25 @@ def generate_launch_description():
         output='screen',
     )
 
+    # The simulated wrist camera has no lens distortion, so the raw and the rectified topic of
+    # the real robot carry the same image.
+    wrist_image_bridges = [
+        Node(
+            package='ros_gz_image',
+            executable='image_bridge',
+            name=f'wrist_{name}_bridge',
+            arguments=['wrist_cam/image'],
+            remappings=[('wrist_cam/image', f'wrist_cam/{name}')],
+            parameters=[{
+                'use_sim_time': True,
+                f'wrist_cam.{name}.enable_pub_plugins': [
+                    'image_transport/raw', 'image_transport/compressed'],
+            }],
+            output='screen',
+        )
+        for name in ('image_raw', 'image_rect')
+    ]
+
     # The depth image comes from the plain parameter_bridge (no image_transport), so republish
     # it as kinect/depth/image_raw/compressedDepth, the topic image_transport would offer.
     # Only compresses while someone subscribes. Its default input QoS (best effort, depth 1)
@@ -252,5 +271,6 @@ def generate_launch_description():
         OpaqueFunction(function=spawn_robot),
         bridge,
         rgb_image_bridge,
+        *wrist_image_bridges,
         depth_compressed_republisher,
     ])

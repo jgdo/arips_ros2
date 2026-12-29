@@ -2,15 +2,37 @@ from launch import LaunchDescription
 from launch_ros.actions import Node
 
 
-# Text-prompted object detection and the grasping UI for the simulation started with
-# startup.launch.py. The simulated robot has no wrist camera, so correspondence_node and
-# xyz_stereo are left out. Needs neither Nav2 nor MoveIt for detection.
+# Text-prompted object detection, wrist mask matching, wrist stereo and the grasping UI for the
+# simulation started with startup.launch.py. Needs neither Nav2 nor MoveIt for detection.
 def generate_launch_description():
     return LaunchDescription([
         Node(
             package='object_grasping',
             executable='detection_node',
             parameters=[{'use_sim_time': True}],
+            output='screen',
+        ),
+        Node(
+            package='object_grasping',
+            executable='correspondence_node',
+            parameters=[{'use_sim_time': True}],
+            output='screen',
+        ),
+        # As in arips_launch/launch/wrist_stereo.launch.py, but with simulation time
+        Node(
+            package='xyz_stereo',
+            executable='stereo_cloud',
+            parameters=[{
+                'use_sim_time': True,
+                'image': '/wrist_cam/image_rect',
+                'camera_info': '/wrist_cam/camera_info',
+                'cloud_topic': '/stereo/points',
+                'method': 's2m2',
+                # The plain simulated gripper is only partly recognized as fixed to the
+                # camera. Blacking out just a part of it misleads S2M2: the cube came
+                # out flat or the cloud far away. The real camera needs the blackout.
+                'blackout': False,
+            }],
             output='screen',
         ),
         Node(
