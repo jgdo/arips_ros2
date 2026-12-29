@@ -24,6 +24,13 @@ tracking_controller:
       max_vel: 0.30
       max_rot_vel: 1.15
       max_centrifugal_accel: 0.2
+      # Distance from base_link to the nearest obstacle in the local costmap. Up to
+      # near_obstacle_distance the robot drives at near_obstacle_speed, from
+      # clear_obstacle_distance at max_vel, linear in between. The rotational speed
+      # is scaled by the same factor.
+      near_obstacle_speed: 0.10
+      near_obstacle_distance: 0.30
+      clear_obstacle_distance: 0.40
       deceleration: 0.6
       rot_acceleration: 1.5
       wheel_acceleration: 1.0
@@ -50,6 +57,11 @@ tracking_controller:
       # Stop this far before contact. The planner needs a free start pose in
       # the coarser global costmap to find a way around.
       obstacle_margin: 0.10
+      # Speed where an obstacle is within footprint_padding of the path.
+      tight_speed: 0.08
+      # Shift the path by up to this much where the lidar sees an obstacle on it.
+      # Covers small localization errors in narrow passages.
+      max_sidestep: 0.04
       blocked_timeout: 3.0
       # Plan again once an obstacle has been on the route this long, anywhere
       # in the local costmap. Shorter values react to people walking past.
@@ -67,10 +79,14 @@ local_costmap:
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.025
-      # Regular octagon, 0.43 m between parallel sides, centered on base_link
-      # (0.116 m behind arips_wheel_center).
-      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
+      # An obstacle can appear one cell too close. In the booth, larger cells make
+      # the controller refuse a path that is free.
+      resolution: 0.01
+      # The real robot is a regular octagon, 0.42 m between parallel sides, centered
+      # on base_link (0.116 m behind arips_wheel_center). It slips when it lightly
+      # touches a wall. So the controller stops only for this footprint, 0.01 m
+      # smaller on each side, and drives slowly where the padding touches.
+      footprint: '[[0.084, -0.083], [0.084, 0.083], [-0.033, 0.200], [-0.199, 0.200], [-0.316, 0.083], [-0.316, -0.083], [-0.199, -0.200], [-0.033, -0.200]]'
       footprint_padding: 0.01
       # Door edges come after all sensors, so nothing can clear them.
       plugins: [static_layer, obstacle_layer, stvl_layer, semantic_door_layer, inflation_layer]
@@ -82,7 +98,9 @@ local_costmap:
       obstacle_layer:
         plugin: arips_nav2_costmap_plugins::MapClearingObstacleLayer
         min_views: 3  # Costmap updates that see the cell free.
-        keep_distance: 0.10  # Keep the map this close to a lidar obstacle.
+        # Where the lidar sees, use only the lidar. After a localization jump it is
+        # still right relative to the robot, but the map is not.
+        keep_distance: 0.0
         cleared_time: 60.0  # Restore the map this long after the last view.
         observation_sources: scan
         scan:
@@ -101,7 +119,7 @@ local_costmap:
       stvl_layer:
         plugin: spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer
         enabled: true
-        voxel_size: 0.025  # Match the costmap cells.
+        voxel_size: 0.025
         # Outlast slowing down, blocked_timeout and planning. The Kinect cannot
         # see an obstacle right in front of the stopped robot.
         voxel_decay: 5.0
@@ -142,10 +160,13 @@ global_costmap:
       update_frequency: 3.0  # Also limits how often Kinect clouds are added.
       publish_frequency: 1.0
       resolution: 0.05
-      # Regular octagon, 0.43 m between parallel sides, centered on base_link
+      # Regular octagon, 0.42 m between parallel sides, centered on base_link
       # (0.116 m behind arips_wheel_center).
-      footprint: '[[0.099, -0.089], [0.099, 0.089], [-0.027, 0.215], [-0.205, 0.215], [-0.331, 0.089], [-0.331, -0.089], [-0.205, -0.215], [-0.027, -0.215]]'
-      footprint_padding: 0.03
+      footprint: '[[0.094, -0.087], [0.094, 0.087], [-0.029, 0.210], [-0.203, 0.210], [-0.326, 0.087], [-0.326, -0.087], [-0.203, -0.210], [-0.029, -0.210]]'
+      # Little, the booth is only 0.08 m wider than the robot. But plan with more
+      # space than tracking_controller needs. Otherwise it refuses the tightest
+      # paths, and planning again returns the same one.
+      footprint_padding: 0.01
       # Door edges come after all sensors, so nothing can clear them.
       plugins: [static_layer, obstacle_layer, stvl_layer, semantic_door_layer, inflation_layer]
       static_layer:
@@ -157,6 +178,9 @@ global_costmap:
         plugin: arips_nav2_costmap_plugins::MapClearingObstacleLayer
         min_views: 3  # Costmap updates that see the cell free.
         keep_distance: 0.10  # Keep the map this close to a lidar obstacle.
+        # A lidar obstacle this close to a map wall is that wall. Marking both would
+        # close narrow passages such as the booth.
+        merge_distance: 0.05
         cleared_time: 60.0  # Restore the map this long after the last view.
         observation_sources: scan
         scan:

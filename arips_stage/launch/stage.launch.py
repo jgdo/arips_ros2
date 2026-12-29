@@ -1,7 +1,7 @@
 """Starts the Stage simulation of the ARIPS robot.
 
 TF tree (all in map coordinates, because the world file places the floorplan
-bitmap of the map_tuning map in map coordinates):
+bitmap in map coordinates):
 
     map -> odom                  ground_truth_localizer (exact, corrects drift)
     odom -> arips_wheel_center   stage_ros2 (drifting odometry)
@@ -32,36 +32,58 @@ from launch_ros.substitutions import FindPackageShare
 from arips_stage.stage_bitmap import generate_stage_bitmap
 
 
+# Built-in worlds: world file, map of the simulated walls, map for navigation.
+WORLDS = {
+    'map_tuning': ('map_tuning', 'map_tuning', 'map_tuning'),
+    # The clutter of the SLAM map is solid.
+    'lu': ('lu', 'lu_5_okt_2026_lyrical', 'lu_5_okt_2026_lyrical'),
+    # As in Gazebo: the SLAM map shows clutter that does not exist.
+    'lu_gazebo': ('lu', 'lu_gazebo_grid', 'lu_5_okt_2026_lyrical'),
+}
+
+
+def map_file(name):
+    return Path(get_package_share_directory('arips_maps')) / 'maps' / name
+
+
 def world_file(context):
-    """world is a name in arips_stage/worlds or a path to a .world file."""
+    """world is a built-in world or a path to a .world file."""
     world = LaunchConfiguration('world').perform(context)
-    worlds_dir = Path(get_package_share_directory('arips_stage')) / 'worlds'
+    actions = []
     if os.sep in world or world.endswith('.world'):
         path = Path(world)
-    else:
-        path = worlds_dir / f'{world}.world'
-        if not path.is_file():
-            available = sorted(file.stem for file in worlds_dir.glob('*.world'))
-            raise RuntimeError(f"Unknown world '{world}', available: {', '.join(available)}")
-
-    actions = []
-    if path.resolve() == (worlds_dir / 'map_tuning.world').resolve():
-        pgm = Path(get_package_share_directory('arips_maps')) / 'maps' / 'map_tuning.pgm'
+        navigation_map = 'map_tuning'
+    elif world in WORLDS:
+        source, walls, navigation_map = WORLDS[world]
+        worlds_dir = Path(get_package_share_directory('arips_stage')) / 'worlds'
         world_dir = TemporaryDirectory(prefix='arips-stage-')
-        generated_world = Path(world_dir.name) / path.name
-        generate_stage_bitmap(pgm, generated_world.with_name('map_tuning_stage.png'))
-        model = path.read_text()
+        path = Path(world_dir.name) / f'{source}.world'
+        generate_stage_bitmap(map_file(f'{walls}.pgm'), path.with_name('floorplan.png'))
+        path.write_text((worlds_dir / path.name).read_text())
+        model = (worlds_dir / 'arips.inc').read_text()
         if not IfCondition(LaunchConfiguration('odom_drift')).evaluate(context):
             model = model.replace('odom_error [0.05 0.0 0.0 0.05]', 'odom_error [0 0 0 0]')
-        generated_world.write_text(model)
-        path = generated_world
+        path.with_name('arips.inc').write_text(model)
 
         def cleanup(_context):
             world_dir.cleanup()
 
         actions.append(RegisterEventHandler(OnShutdown(
             on_shutdown=[OpaqueFunction(function=cleanup)])))
+    else:
+        raise RuntimeError(f"Unknown world '{world}', available: {', '.join(WORLDS)}")
 
+    # /map for RViz and Nav2
+    actions.append(LifecycleNode(
+        package='nav2_map_server',
+        executable='map_server',
+        name='map_server',
+        namespace='',
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('map')),
+        parameters=[{'yaml_filename': str(map_file(f'{navigation_map}.yaml')),
+                     'use_sim_time': True}],
+    ))
     actions.append(Node(
         package='stage_ros2',
         executable='stage_ros2',
@@ -93,8 +115,6 @@ def world_file(context):
 
 def generate_launch_description():
     pkg_share = get_package_share_directory('arips_stage')
-    map_yaml = os.path.join(
-        get_package_share_directory('arips_maps'), 'maps', 'map_tuning.yaml')
 
     cmd_vel_delay = Node(
         package='arips_stage',
@@ -129,16 +149,6 @@ def generate_launch_description():
         parameters=[{'use_sim_time': True}],
     )
 
-    # /map for RViz and Nav2, from the same map the world bitmap was made of
-    map_server = LifecycleNode(
-        package='nav2_map_server',
-        executable='map_server',
-        name='map_server',
-        namespace='',
-        output='screen',
-        condition=IfCondition(LaunchConfiguration('map')),
-        parameters=[{'yaml_filename': map_yaml, 'use_sim_time': True}],
-    )
     lifecycle_manager = Node(
         package='nav2_lifecycle_manager',
         executable='lifecycle_manager',
@@ -161,7 +171,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             'world', default_value='map_tuning',
-            description='Name of a world in arips_stage/worlds or path to a .world file'),
+            description=f"Built-in world ({', '.join(WORLDS)}) or path to a .world file"),
         DeclareLaunchArgument(
             'gui', default_value='true', description='Start the Stage window'),
         DeclareLaunchArgument(
@@ -174,13 +184,12 @@ def generate_launch_description():
             description='Topic for the simulated laser scan'),
         DeclareLaunchArgument(
             'odom_drift', default_value='true',
-            description='Enable simulated wheel drift in the built-in map_tuning world'),
+            description='Enable simulated wheel drift in the built-in worlds'),
         OpaqueFunction(function=world_file),
         cmd_vel_delay,
         static_tf_wheel_center_to_base_link,
         robot_model,
         ground_truth_localizer,
-        map_server,
         lifecycle_manager,
         rviz,
     ])

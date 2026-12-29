@@ -43,6 +43,23 @@ TEST(Collision, PaddedPolygonInteriorAndFrame)
   EXPECT_TRUE(blocked.contacts.back().unknown.empty());
 }
 
+TEST(Collision, NearestObstacle)
+{
+  Costmap2D map(100, 100, 0.02, -1, -1);
+  const std::vector<geometry_msgs::msg::Point> footprint;
+  FootprintCheck check(map, footprint, {0.4, 0, std::numbers::pi / 2});
+  map.setCost(70, 55, NO_INFORMATION);
+  map.setCost(70, 56, INSCRIBED_INFLATED_OBSTACLE);
+  EXPECT_TRUE(std::isinf(check.nearestObstacle({}, 0.4)));
+  map.setCost(70, 67, LETHAL_OBSTACLE);  // 0.35 m ahead, 0.01 m aside.
+  EXPECT_NEAR(check.nearestObstacle({}, 0.4), std::hypot(0.35, 0.01), 1e-9);
+  EXPECT_NEAR(check.nearestObstacle({0.1, 0, 2}, 0.4), std::hypot(0.25, 0.01), 1e-9);
+  EXPECT_TRUE(std::isinf(check.nearestObstacle({}, 0.3)));
+  // Partly and completely outside the map.
+  EXPECT_TRUE(std::isinf(check.nearestObstacle({0, 1.4, 0}, 0.4)));
+  EXPECT_TRUE(std::isinf(check.nearestObstacle({9, 9, 0}, 0.4)));
+}
+
 TEST(Collision, FutureCostChangesCommandAndKeepsRetryBudget)
 {
   Tracker tracker({{0,0,0}, {0.1,0,0}, {0.1,0.4,1.57}});

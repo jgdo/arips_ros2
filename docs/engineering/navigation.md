@@ -209,8 +209,37 @@ Do not use the stock `combination_method: 0` instead. Without
 cells as obstacles. It also erases wall cells: in three robot recordings, 60
 to 65 % of the map obstacle cells in lidar reach, mostly wall edges shifted by
 one or two cells. With `keep_distance: 0.10`, 12 to 17 % were cleared at the
-end of these recordings. `keep_distance` should stay above the usual
-localization error, or walls get gaps.
+end of these recordings. In the global costmap, `keep_distance` should stay
+above the usual localization error, or walls get gaps. The local costmap uses 0:
+there the lidar is right relative to the robot, and map walls that are a few
+centimetres off would block narrow passages.
+
+### Narrow passages
+
+The booth in the `lu` map is a dead end. Clutter in the map leaves 0.50 m for the
+0.42 m wide robot, and its rear reaches 0.33 m behind the wheel center, so it has
+to reverse out. The original 0.43 m footprint with 0.03 m global padding left no
+usable path. With 1 to 3 cm localization jumps, these settings matter
+(`booth_jumps` in the `lu` Stage world):
+
+- **The planner needs more space than the controller.** If both use the same
+  footprint, the controller refuses the tightest paths, and planning again
+  returns the same path until the retries are used up. The planner uses 0.44 m,
+  the controller stops for 0.40 m.
+- **`merge_distance` in the global costmap.** Rounding and localization errors
+  put lidar hits one cell in front of the mapped wall. Marked twice, the walls
+  close the passage: 15 instead of 40 of 40 drives succeeded without it.
+- **`max_sidestep`.** The path is planned in the map, the obstacles are where
+  the lidar sees them. Without following them, 37 of 40 drives succeeded.
+- **Local `resolution: 0.01`.** With 0.025, drives with a perfect pose failed
+  repeatedly while drives with jumps passed, so test both. Cells this small
+  can lie between two lidar beams. The clearing layer therefore counts gaps of
+  up to 3 cm between free cells as seen free (`map_clearing` part).
+- **Rounded start heading.** The lattice has 32 headings. The start must also be
+  free with the nearest one, which `PreciseLattice` checks.
+
+Jumps of 4 cm exceed the space. Then planning can fail until the estimate improves.
+A map without outdated clutter helps more than any of these settings.
 
 ## Localization scan input
 
@@ -431,3 +460,12 @@ The semantic map server usually runs on the robot, so paths given to its
 therefore saves from the `/semantic_map` topic on its own computer. The
 generated C++ `to_block_style_yaml` uses the precision of the stream, by
 default 6 digits; set `max_digits10` before writing maps with it.
+
+## Composed launch hangs while loading components
+
+If `nav2.launch.py use_composition:=true` starts `component_container` but loads
+nothing, check for a `component_container` left over from an earlier session
+(`pgrep -af nav2_container`). An orphaned, unresponsive container keeps the
+`nav2_container` name and its `load_node` service in the graph, and the new load
+request can wait on it indefinitely. Its inactive Nav2 nodes also stay visible,
+and RViz goals are then rejected. Stop the old process by PID and relaunch.

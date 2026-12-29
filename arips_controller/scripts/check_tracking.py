@@ -9,14 +9,17 @@ from copy import deepcopy
 from math import cos, hypot, pi, sin
 import os
 from pathlib import Path as File
+from random import Random
 
 from action_msgs.msg import GoalStatus
 from arips_controller_msgs.msg import TrackingDiagnostics
 from arips_semantic_map_msgs.msg import Door, SemanticMap
-from geometry_msgs.msg import PoseStamped, TransformStamped, TwistStamped
+from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import PoseStamped, TransformStamped, TwistStamped, Vector3
 from nav2_msgs.srv import GetCostmap
 from nav_msgs.msg import OccupancyGrid, Path
 import numpy as np
+from PIL import Image
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import SetParameters
 import rclpy
@@ -30,6 +33,44 @@ from check_navigation import error, path_errors, pose, stamped
 from check_tuning_routes import ROUTES
 
 GOOD = GoalStatus.STATUS_SUCCEEDED
+
+# Walls of the simulated lu worlds, see WORLDS in arips_stage's launch file.
+WALLS = {'lu': 'lu_5_okt_2026_lyrical', 'lu_gazebo': 'lu_gazebo_grid'}
+# In the booth around the map origin, in front of it, and backed in.
+BOOTH, OFFICE, BACKED_IN = (0., 0., 0.), (-1.3, 0., 0.), (-.15, 0., pi)
+
+
+class Walls:
+    """True distance between the robot body and the simulated walls.
+
+    Negative if they overlap. Stage allows that up to about 0.01 m, see arips.inc.
+    """
+
+    def __init__(self, world):
+        maps = File(get_package_share_directory('arips_maps')) / 'maps'
+        grid = np.array(Image.open(maps / f'{WALLS[world]}.pgm'))[::-1] <= 127
+        rows, columns = np.nonzero(grid)
+        self.cells = np.c_[columns, rows] * .05 + (-9.625, -2.399)
+        # Real octagon of the robot, sampled every few millimetres.
+        a, b = .21, .087
+        corners = np.array([(a, -b), (a, b), (b, a), (-b, a), (-a, b), (-a, -b), (-b, -a), (b, -a)])
+        self.body = np.concatenate([
+            np.linspace(p, q, 40) for p, q in zip(corners, np.roll(corners, -1, 0))])
+
+    def clearance(self, p):
+        gap = self.gap(p)
+        inset = 0.
+        while not gap and inset < .03:
+            inset += .001
+            gap = self.gap(p, inset)
+        return gap - inset
+
+    def gap(self, p, inset=0.):
+        c, s = cos(p[2]), sin(p[2])
+        body = (self.body * (1 - inset / .21) - (.116, 0)) @ np.array([(c, s), (-s, c)]) + p[:2]
+        near = self.cells[(np.abs(self.cells + .025 - p[:2]) < .6).all(1)]
+        gap = np.maximum(np.maximum(near - body[:, None], body[:, None] - near - .05), 0)
+        return float(np.hypot(gap[..., 0], gap[..., 1]).min(initial=1.))
 
 
 class TrackingCheck(JumpCheck):
@@ -540,6 +581,123 @@ class TrackingCheck(JumpCheck):
         print(f'door edge: status {status}, smallest gap {1000*gap:.0f} mm, kept: {kept}')
         assert status == GOOD and gap > 0 and kept
 
+    def booth_drive(self, label, start, goal, walls, shifts=None, early=None):
+        """Drive with a wrong pose estimate that changes about once per second.
+
+        shifts() returns the next (x, y, yaw) error of the estimate, early is an
+        error that is already there when planning starts.
+        """
+        def estimate_error(e):
+            nonlocal wrong
+            wrong = e
+            self.pose_error.publish(Vector3(x=e[0], y=e[1], z=e[2]))
+
+        wrong = (0., 0., 0.)
+        estimate_error(wrong)
+        self.place(start)
+        if early:
+            estimate_error(early)
+            self.settle(.4)
+        plans = []
+        plan_sub = self.node.create_subscription(Path, 'plan', plans.append, 10)
+        self.diagnostics.clear()
+        begin = max(self.truth)
+        due = begin + 5e8
+        future = self.send([goal])
+        while not future.done() and max(self.truth) - begin < 90e9:
+            if shifts and max(self.truth) >= due:
+                estimate_error(shifts())
+                due = max(self.truth) + 1e9
+            rclpy.spin_once(self.node, timeout_sec=.02)
+        done = future.done()
+        if not done:
+            self.result(self.handle.cancel_goal_async())
+        self.settle(.3)
+        x, y, yaw = self.current()
+        mm, deg = error((x + wrong[0], y + wrong[1], yaw + wrong[2]), goal)
+        trace = [pose(m.pose.pose) for t, m in sorted(self.truth.items()) if t >= begin][::5]
+        gap = min(map(walls.clearance, trace))
+        good = done and future.result().status == GOOD
+        reasons = sorted({d.stop_reason for d in self.diagnostics if d.stop_reason})
+        print(f'{"ok  " if good else "FAIL"} {label}: {(max(self.truth)-begin)*1e-9:.1f} s, '
+              f'goal {mm:.0f} mm {deg:.1f} deg, clearance {1000*gap:.0f} mm, '
+              f'{len(plans)} plans, stops {reasons}, '
+              f'{"" if good else (self.current(), future.result().result.error_msg if done else "timeout")}',
+              flush=True)
+        self.node.destroy_subscription(plan_sub)
+        estimate_error((0., 0., 0.))
+        return good, gap
+
+    def booth(self, args, jumps=None):
+        """Drive out of the booth, back in nose first, out, and in backwards."""
+        self.pose_error = self.node.create_publisher(Vector3, 'localization_error', 10)
+        self.wait(lambda: self.pose_error.get_subscription_count() > 0)
+        walls = Walls(args.world)
+        out = (OFFICE[0], OFFICE[1], 0.)
+        drives = {'out': (BOOTH, out), 'out y=.03': ((0., .03, 0.), out),
+                  'in': (OFFICE, BOOTH), 'in backwards': (OFFICE, BACKED_IN)}
+        results = []
+        for seed in range(args.seed, args.seed + args.runs):
+            for name, (start, goal) in drives.items():
+                rng, shifts, early = Random(f'{seed} {name}'), None, None
+                if jumps:
+                    low, high, turn = jumps
+
+                    def shifts(rng=rng):
+                        size, course = rng.uniform(low, high), rng.uniform(-pi, pi)
+                        return size*cos(course), size*sin(course), rng.uniform(-turn, turn)
+
+                    early = shifts() if seed % 2 else None
+                results.append(self.booth_drive(
+                    f'{name} #{seed}', start, goal, walls, shifts, early))
+        good = sum(g for g, _ in results)
+        gap = min(c for _, c in results)
+        print(f'{good}/{len(results)} drives succeeded, smallest clearance {1000*gap:.0f} mm')
+        assert gap > -.012, 'pushed into a wall'
+        assert good == len(results)
+
+    def booth_obstacle(self, args):
+        """Something stands in the booth mouth. Stop before it, go on once it is gone."""
+        self.pose_error = self.node.create_publisher(Vector3, 'localization_error', 10)
+        self.wait(lambda: self.pose_error.get_subscription_count() > 0)
+        # A flat board across the way, as (x, y) in the true world.
+        board = np.array([(-.45, y) for y in np.arange(-.12, .22, .01)])
+        front = .094
+        for wrong in ((0., 0., 0.), (.03, 0., 0.), (-.03, 0., 0.), (0., .03, 0.)):
+            self.pose_error.publish(Vector3())
+            self.place(OFFICE)
+            self.pose_error.publish(Vector3(x=wrong[0], y=wrong[1], z=wrong[2]))
+            self.settle(.4)
+            future, gaps = self.send([BOOTH]), []
+            begin = max(self.truth)
+            while not future.done() and max(self.truth) - begin < 12e9:
+                x, y, yaw = self.current()
+                dx, dy = board[:, 0] - x, board[:, 1] - y
+                ahead, side = cos(yaw)*dx + sin(yaw)*dy, cos(yaw)*dy - sin(yaw)*dx
+                gaps.append(float(ahead[abs(side) < .21].min(initial=9.)) - front)
+                # The laser looks backwards and sits .116 m behind the wheels.
+                angles = np.arctan2(side, ahead + .116)
+                scan = LaserScan(angle_min=pi-.4, angle_max=pi+.4, angle_increment=.01,
+                                 range_min=.01, range_max=12., ranges=[float('nan')]*81)
+                for a, r in zip(angles, np.hypot(side, ahead + .116)):
+                    if abs(a) < .4:
+                        scan.ranges[round((a + .4) / .01)] = float(r)
+                scan.header.frame_id = 'laser'
+                scan.header.stamp = self.truth[max(self.truth)].header.stamp
+                self.scan.publish(scan)
+                self.settle(.02)
+            stopped = min(gaps)
+            blocked = not future.done() or future.result().status != GOOD
+            if not future.done():
+                self.result(self.handle.cancel_goal_async())
+            self.settle(1.)
+            result = self.result(self.send([BOOTH]), 60.)
+            print(f'obstacle, estimate off by {wrong[:2]}: smallest gap {1000*stopped:.0f} mm, '
+                  f'then status {result.status}', flush=True)
+            assert blocked and stopped > 0, 'obstacle ignored'
+            assert result.status == GOOD
+        self.pose_error.publish(Vector3())
+
     def load(self):
         """Compare CPU time with and without a dense Kinect cloud."""
         names = ('planner_server', 'tracking_contr')
@@ -594,16 +752,29 @@ PARTS = {
     'map_clearing': TrackingCheck.map_clearing,
     'load': TrackingCheck.load,
 }
+# Need tracking.launch.py world:=lu or world:=lu_gazebo and the same --world.
+BOOTH_PARTS = {
+    'booth': lambda c, a: c.booth(a),
+    'booth_jumps': lambda c, a: c.booth(a, (.01, .03, pi/180)),
+    'booth_obstacle': lambda c, a: c.booth_obstacle(a),
+    'booth_hard': lambda c, a: c.booth(a, (.04, .04, pi/60)),
+}
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('part', choices=PARTS)
+    parser.add_argument('part', choices=[*PARTS, *BOOTH_PARTS])
+    parser.add_argument('--world', choices=WALLS, default='lu', help='only for the booth parts')
+    parser.add_argument('--seed', type=int, default=0, help='first run of the booth parts')
+    parser.add_argument('--runs', type=int, default=5, help='runs of the booth parts')
     args = parser.parse_args()
     rclpy.init(args=[])
     try:
         check = TrackingCheck(rclpy.create_node('check_tracking'))
         try:
-            PARTS[args.part](check)
+            if args.part in PARTS:
+                PARTS[args.part](check)
+            else:
+                BOOTH_PARTS[args.part](check, args)
             print(args.part, 'passed')
         finally:
             check.shutdown()

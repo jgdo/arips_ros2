@@ -58,10 +58,11 @@ protected:
   static void SetUpTestSuite() {rclcpp::init(0, nullptr);}
   static void TearDownTestSuite() {rclcpp::shutdown();}
 
-  void create(bool rolling = false, double cleared_time = 60.0)
+  void create(bool rolling = false, double cleared_time = 60.0, double merge_distance = 0.0)
   {
     node = std::make_shared<nav2::LifecycleNode>("test_map_clearing");
     node->declare_parameter("obstacle_layer.cleared_time", cleared_time);
+    node->declare_parameter("obstacle_layer.merge_distance", merge_distance);
     node->declare_parameter("obstacle_layer.footprint_clearing_enabled", false);
     costmap = std::make_unique<nav2_costmap_2d::LayeredCostmap>("map", rolling, false);
     tf = std::make_shared<nav2::TransformBuffer>(node->get_clock());
@@ -140,6 +141,19 @@ TEST_F(MapClearing, ClearsAfterEnoughViewsOnlyWhereSeen)
   EXPECT_EQ(cost(3.025, 2.025), LETHAL_OBSTACLE) << "sensor obstacle";
 }
 
+TEST_F(MapClearing, ClearsGapsBetweenBeams)
+{
+  create();
+  costmap->resizeMap(400, 400, 0.01, 0.0, 0.0);
+  // These beams are 3 cm apart at x = 1.525.
+  look({{3.025, 2.025}, {3.025, 2.1}});
+  map->points = {{1.525, 2.035}, {1.525, 2.045}, {1.525, 2.085}};
+  update(3);
+  EXPECT_EQ(cost(1.525, 2.035), FREE_SPACE);
+  EXPECT_EQ(cost(1.525, 2.045), FREE_SPACE);
+  EXPECT_EQ(cost(1.525, 2.085), LETHAL_OBSTACLE) << "beside the beams";
+}
+
 TEST_F(MapClearing, KeepsMapNearSensorObstacles)
 {
   create();
@@ -148,6 +162,21 @@ TEST_F(MapClearing, KeepsMapNearSensorObstacles)
   update(5);
   EXPECT_EQ(cost(2.925, 2.025), LETHAL_OBSTACLE) << "10 cm in front of a hit";
   EXPECT_EQ(cost(2.875, 2.025), FREE_SPACE) << "15 cm in front of a hit";
+}
+
+TEST_F(MapClearing, MergesSensorObstaclesWithMapWalls)
+{
+  create(false, 60.0, 0.05);
+  map->points = {{3.075, 2.025}, {2.025, 1.025}};
+  look({{3.025, 2.025}, {2.925, 2.525}});
+  update(5);
+  EXPECT_NE(cost(3.025, 2.025), LETHAL_OBSTACLE) << "one cell in front of a wall";
+  EXPECT_EQ(cost(3.075, 2.025), LETHAL_OBSTACLE) << "the wall itself";
+  EXPECT_EQ(cost(2.925, 2.525), LETHAL_OBSTACLE) << "away from walls";
+  // Without the wall, the same hit is an obstacle.
+  map->points = {};
+  update();
+  EXPECT_EQ(cost(3.025, 2.025), LETHAL_OBSTACLE);
 }
 
 TEST_F(MapClearing, HitBringsObstacleBackAndRestartsCounting)

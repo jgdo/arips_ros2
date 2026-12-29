@@ -3,6 +3,7 @@ import math
 import pytest
 
 from arips_stage.ground_truth_localizer import (
+    add_pose_error,
     quat_conjugate,
     quat_multiply,
     quat_rotate,
@@ -72,3 +73,9 @@ def test_quat_multiply_with_conjugate():
     norm = math.sqrt(sum(c * c for c in quat))
     quat = tuple(c / norm for c in quat)
     assert_quat_close(quat_multiply(quat, quat_conjugate(quat)), IDENTITY_ROT)
+
+
+def test_pose_error_shifts_and_turns_in_place():
+    translation, rotation = add_pose_error(((5.0, -2.0, 0.0), yaw_quat(1.2)), (0.03, -0.02, 0.1))
+    assert translation == pytest.approx((5.03, -2.02, 0.0))
+    assert_quat_close(rotation, yaw_quat(1.3))

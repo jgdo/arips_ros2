@@ -12,10 +12,17 @@ This node computes
 
 from the latest /ground_truth and /odom messages and broadcasts it, so the
 odometry drift is corrected exactly like a global localization would.
+
+/localization_error (geometry_msgs/Vector3: x, y, yaw) sets a
+persistent error of the estimated pose in the map frame. The robot itself does
+not move, so the laser no longer matches the map, as after a wrong correction
+of a real localization. stage_ros2's /localization_jump moves the robot instead.
 """
 
+import math
+
 import rclpy
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import TransformStamped, Vector3
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from tf2_ros import TransformBroadcaster
@@ -71,6 +78,14 @@ def pose_to_transform(pose) -> Transform:
     )
 
 
+def add_pose_error(pose: Transform, error: tuple) -> Transform:
+    """Shifts pose by (x, y) in the map and turns it in place by yaw."""
+    (x, y, z), rotation = pose
+    dx, dy, yaw = error
+    turn = (0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2))
+    return ((x + dx, y + dy, z), quat_multiply(turn, rotation))
+
+
 class GroundTruthLocalizer(Node):
 
     def __init__(self):
@@ -88,6 +103,7 @@ class GroundTruthLocalizer(Node):
         self._odom_from_base = None  # latest odom -> arips_wheel_center
         self._stamp = None
         self._odom_stamp = None
+        self._error = (0.0, 0.0, 0.0)
 
         self.create_subscription(
             Odometry, self.get_parameter('ground_truth_topic').value,
@@ -95,6 +111,10 @@ class GroundTruthLocalizer(Node):
         self.create_subscription(
             Odometry, self.get_parameter('odom_topic').value,
             self._on_odom, 10)
+        self.create_subscription(Vector3, 'localization_error', self._on_error, 10)
+
+    def _on_error(self, msg: Vector3) -> None:
+        self._error = (msg.x, msg.y, msg.z)
 
     def _on_ground_truth(self, msg: Odometry) -> None:
         self._map_from_base = pose_to_transform(msg.pose.pose)
@@ -111,7 +131,8 @@ class GroundTruthLocalizer(Node):
         if self._stamp is None or self._stamp != self._odom_stamp:
             return
         translation, rotation = transform_compose(
-            self._map_from_base, transform_inverse(self._odom_from_base))
+            add_pose_error(self._map_from_base, self._error),
+            transform_inverse(self._odom_from_base))
 
         transform = TransformStamped()
         transform.header.stamp = self._stamp

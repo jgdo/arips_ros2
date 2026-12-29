@@ -56,15 +56,29 @@ arrival. It ignores `goal_checker_id`.
   on it for `route_blocked_timeout` (1 s) stops the robot and ends the action
   with `NO_VALID_CONTROL`, so the new plan starts with room to go around.
   `route_contact_distance` in the diagnostics shows the travel to it.
+- Close to obstacles on any side the robot slows down, whether or not they are on
+  the path. If the nearest one in the local costmap is within
+  `near_obstacle_distance` (30 cm) of `base_link`, the limit is
+  `near_obstacle_speed` (0.1 m/s). It rises linearly to `max_vel` at
+  `clear_obstacle_distance` (40 cm). `max_rot_vel` is scaled by the same factor.
+  The `limiter` in the diagnostics is then `near obstacle`.
 - The robot stops `obstacle_margin` (10 cm) before contact. The planner
-  rejects an occupied start, and the global costmap is coarser and has more
-  padding than the local one.
+  rejects an occupied start, and the global costmap is coarser and has a
+  larger footprint than the local one.
+- The local footprint is 1 cm smaller on each side than the robot, because
+  lightly touching a wall is harmless. Where only the padding around it touches
+  an obstacle, the robot drives at `tight_speed`. If the footprint already
+  overlaps an obstacle, only motion that increases the overlap is stopped.
+- Where the lidar sees an obstacle on the next 0.6 m of the path, the controller
+  drives up to `max_sidestep` (4 cm) beside it. This covers small localization
+  errors in narrow passages.
 - Both costmaps also take obstacles from the
   [Kinect filter](../arips_launch/launch/pcl_filter.launch.py), between 0.25
   and 1.5 m high and up to 3 m away. They are forgotten 5 s after they were
   last seen. Without the Kinect, navigation uses the lidar alone.
 - The lidar removes map obstacles it sees through, for example furniture that
-  has moved, unless it sees an obstacle within 10 cm. They return after 60 s
+  has moved, unless it sees an obstacle within 10 cm
+  (only for the planner, see `keep_distance`). They return after 60 s
   out of view. The Kinect never removes map obstacles.
 - Door edges from `/semantic_map` always stay obstacles, so no path leads
   through a doorway, even with the door open. The door actions of
@@ -72,7 +86,10 @@ arrival. It ignores `goal_checker_id`.
   edges, and nothing warns about it.
 - If the goal is occupied, the planner moves it to the nearest free position
   within `nearest_free_goal_distance` (10 cm) with the same heading and logs
-  the distance. If there is none, planning fails.
+  the distance. If there is none, planning fails. A free goal in a narrow
+  passage moves the same way if no path to it is found within 2 s.
+- If the start is occupied, for example after a localization shift, the plan
+  begins at the nearest free position within 5 cm.
 - Another publisher on `/cmd_vel` aborts the goal unless it is paused with
   `/arips_controller/set_paused`. Zero commands during the first 0.5 s of a
   goal are ignored, because the velocity smoother still sends them after a
@@ -111,6 +128,14 @@ The parts are `routes1`, `routes2` (the five tuning routes), `shapes`,
 synthetic Kinect cloud) and `load` (CPU time with and without that cloud). To run several at once on the same
 domain, start each launch and check pair in its own network namespace
 (`unshare -rn`, bring up `lo`) with `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`.
+
+The parts `booth`, `booth_jumps`, `booth_hard` and `booth_obstacle` drive into and
+out of a narrow dead end. They need `world:=lu` (map clutter is solid) or
+`world:=lu_gazebo` (walls as in Gazebo) and the same `--world`. `--seed` and
+`--runs` select the runs. `booth_jumps` shifts the pose estimate by 1 to 3 cm
+about once per second. `booth_hard` (4 cm, 3 degrees) is not expected to pass
+completely, but must not push into a wall.
+
 The [unit tests](test/test_path_tracker.cpp) add a base with a 10% wheel
 scale error, which Stage does not simulate.
 

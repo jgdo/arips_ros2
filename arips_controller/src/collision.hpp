@@ -66,6 +66,36 @@ public:
     return hit != nullptr;
   }
 
+  // Occupied cells below the footprint, or SIZE_MAX if it leaves the map.
+  size_t overlap(Pose pose)
+  {
+    contacts.clear();
+    if (!(*this)(pose)) {return 0;}
+    const auto cells = contacts.back().lethal.size() + contacts.back().unknown.size();
+    return cells ? cells : SIZE_MAX;
+  }
+
+  // Distance from the point to the nearest obstacle cell center, or INFINITY
+  // beyond the range. Unknown space does not count.
+  double nearestObstacle(Pose pose, double range) const
+  {
+    const auto center = localPose(pose);
+    const double res = map_.getResolution();
+    int x, y;
+    map_.worldToMapNoBounds(center.x, center.y, x, y);
+    const int n = int(std::ceil(range / res)) + 1;
+    double nearest = INFINITY;
+    for (int j = std::max(0, y - n); j <= std::min(int(map_.getSizeInCellsY()) - 1, y + n); ++j) {
+      for (int i = std::max(0, x - n); i <= std::min(int(map_.getSizeInCellsX()) - 1, x + n); ++i) {
+        if (map_.getCost(i, j) != nav2_costmap_2d::LETHAL_OBSTACLE) {continue;}
+        double wx, wy;
+        map_.mapToWorld(i, j, wx, wy);
+        nearest = std::min(nearest, std::hypot(wx - center.x, wy - center.y));
+      }
+    }
+    return nearest <= range ? nearest : INFINITY;
+  }
+
 private:
   Pose localPose(Pose pose) const
   {

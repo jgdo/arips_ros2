@@ -1,13 +1,24 @@
 # arips_stage
 
-Stage simulation of the ARIPS base in the `map_tuning` map from `arips_maps`.
+Stage simulation of the ARIPS base in maps from `arips_maps`. `world` selects one:
+
+| `world:=` | Walls | Navigation map |
+| --- | --- | --- |
+| `map_tuning` (default) | `map_tuning` | `map_tuning` |
+| `lu` | `lu_5_okt_2026_lyrical` | `lu_5_okt_2026_lyrical` |
+| `lu_gazebo` | `lu_gazebo_grid` | `lu_5_okt_2026_lyrical` |
+
+In both `lu` worlds the robot starts in the booth. In `lu` the clutter of the SLAM
+map is solid, in `lu_gazebo` it only exists in the map, as in Gazebo. All worlds
+share the robot in [arips.inc](worlds/arips.inc).
 
 The Stage launch generates its floorplan PNG from the installed
-`arips_maps/maps/map_tuning.pgm` on each launch. It puts the PNG next to a copy
+map on each launch. It puts the PNG next to a copy
 of the built-in world file in a temporary directory and removes both at
 shutdown. The floorplan is placed so Stage world coordinates match the map
 frame. The robot body is the Nav2
-footprint octagon from `arips_launch/params/nav2.yaml`. The base accepts
+footprint octagon from `arips_launch/params/nav2.yaml`, 1 cm smaller on each
+side: Stage pins a robot that touches a wall, the real one slips. The base accepts
 `geometry_msgs/msg/TwistStamped` on `/cmd_vel`.
 
 The `cmd_vel_delay` node forwards each command unchanged, including stops,
@@ -71,7 +82,10 @@ map -> odom -> arips_wheel_center -> base_link
   (`localization "odom"` in the world file).
 - `map` → `odom` is published by `ground_truth_localizer` from Stage's
   `/ground_truth` pose and `/odom`, so the drift is corrected the way a
-  global localization would.
+  global localization would. Publish a `geometry_msgs/msg/Vector3` (x, y in m,
+  yaw in rad) on `/localization_error` to make this estimate wrong until the
+  next message. The robot and its laser stay where they are, unlike with
+  a teleport.
 - `arips_wheel_center` → `base_link` is the same static transform as
   `startup.launch.py`.
 
@@ -173,4 +187,10 @@ python3 -m arips_stage.stage_bitmap \
     /tmp/map_tuning_stage.png
 ```
 
-The conversion marks PGM values up to and including 127 as occupied.
+The conversion marks PGM values up to and including 127 as occupied. It also
+blackens two opposite corner pixels: Stage scales the bounding box of the black
+pixels to the model size, so an empty border would shift all walls.
+
+Stage compares grid cells for collisions and stops the robot up to two cells
+before contact. In narrow places use a small `resolution` in the world file. At
+0.01 m the robot got stuck with 15 mm of space, at 0.005 m from about 8 mm.

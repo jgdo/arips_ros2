@@ -1,5 +1,6 @@
 #include "collision.hpp"
 #include "control_costmap.hpp"
+#include "free_goal.hpp"
 #include "path_tracker.hpp"
 
 #include <arips_controller_msgs/msg/tracking_diagnostics.hpp>
@@ -33,8 +34,9 @@ class TrackingServer : public nav2::LifecycleNode
 {
   TrackingParams params_;
   double frequency_ = 25, timeout_ = .5, stale_grace_ = .2, horizon_ = 1.5;
-  double obstacle_margin_ = .1, patience_ = 3, route_patience_ = 1;
-  static constexpr double route_check_period = .2;
+  double obstacle_margin_ = .1, tight_speed_ = .08, patience_ = 3, route_patience_ = 1;
+  double max_sidestep_ = .04;
+  static constexpr double route_check_period = .2, sidestep_range = .6;
   bool use_fused_pose_ = false;
 
   std::shared_ptr<SegmentCostmap> map_;
@@ -188,6 +190,9 @@ private:
     read("max_centrifugal_accel", p.max_centrifugal_accel);
     read("deceleration", p.deceleration);
     read("rot_acceleration", p.rot_acceleration);
+    read("near_obstacle_speed", p.near_obstacle_speed);
+    read("near_obstacle_distance", p.near_obstacle_distance);
+    read("clear_obstacle_distance", p.clear_obstacle_distance);
     read("wheel_acceleration", p.wheel_acceleration);
     read("brake_acceleration", p.brake_acceleration);
     read("wheel_distance", p.wheel_distance);
@@ -213,6 +218,8 @@ private:
     read("stale_grace_time", stale_grace_, true);
     read("collision_lookahead_time", horizon_);
     read("obstacle_margin", obstacle_margin_, true);
+    read("tight_speed", tight_speed_);
+    read("max_sidestep", max_sidestep_, true);
     read("blocked_timeout", patience_);
     read("route_blocked_timeout", route_patience_);
     // The timer period is fixed at activation.
@@ -223,6 +230,9 @@ private:
     p.period = 1 / frequency_;
     if (p.goal_slowdown_distance <= p.goal_crawl_distance) {
       error = "goal_slowdown_distance must exceed goal_crawl_distance";
+    }
+    if (p.clear_obstacle_distance <= p.near_obstacle_distance) {
+      error = "clear_obstacle_distance must exceed near_obstacle_distance";
     }
     if (!error.empty()) {
       RCLCPP_ERROR(get_logger(), "Invalid FollowPath parameter: %s", error.c_str());
@@ -348,9 +358,10 @@ private:
       auto & map = *map_->getCostmap();
       std::lock_guard lock(*map.getMutex());
       FootprintCheck check(map, footprint, local);
-      const Pose start = points.front();
+      // Beyond the local costmap nothing is known yet.
       path = ReferencePath::build(points, params_, [&](Pose p) {
-        return fit::distance(p, start) < 1. && check(p);
+        const auto cells = check.overlap(p);
+        return cells && cells != SIZE_MAX;
       });
     } catch (const tf2::TransformException & ex) {
       finish(Result::TF_ERROR, ex.what());
@@ -420,11 +431,16 @@ private:
   }
 
   // Follow the closed loop ahead and allow only a speed that can stop
-  // before the first contact.
-  double obstacleCap(Pose pose, FootprintCheck & check, std::vector<Pose> & trace)
+  // before the first contact of the robot body. Where only the padding touches
+  // an obstacle, continue slowly. After a localization jump the body may
+  // already overlap a mapped wall. Then allow what does not make it worse.
+  double obstacleCap(
+    Pose pose, FootprintCheck & body, FootprintCheck & padded, size_t overlap,
+    std::vector<Pose> & trace)
   {
     trace.assign(1, pose);
-    if (check(pose)) {return 0;}
+    if (overlap == SIZE_MAX) {return 0;}
+    double cap = padded.overlap(pose) ? tight_speed_ : INFINITY;
     auto ahead = *tracker_;
     double travel = 0;
     const double dt = params_.period;
@@ -436,27 +452,54 @@ private:
       const int n = std::max(1, int(std::ceil(length / .01)));
       for (int i = 0; i < n; ++i) {
         pose = predict(pose, out.cmd, dt / n);
-        if (check(pose)) {
+        if (body.overlap(pose) > overlap) {
           const double room = travel + length * i / n - obstacle_margin_;
-          return room > 0 ? std::sqrt(2 * params_.deceleration * room) : 0;
+          return room > 0 ? std::min(cap, std::sqrt(2 * params_.deceleration * room)) : 0;
         }
+        if (std::isinf(cap) && padded.overlap(pose)) {cap = tight_speed_;}
       }
       travel += length;
       trace.push_back(pose);
     }
-    return INFINITY;
+    return cap;
+  }
+
+  // Localization errors of a few centimetres move the reference into the wall
+  // of a narrow passage. Find the smallest shift that keeps the next stretch
+  // free: with the padding if possible, otherwise at least for the body.
+  Pose findSidestep(FootprintCheck & body, FootprintCheck & padded) const
+  {
+    const auto isFree = [&](Pose shift, FootprintCheck & check) {
+        bool free = true;
+        tracker_->ahead([&](Pose p, double travel) {
+          if (travel > sidestep_range) {return false;}
+          const auto cells = check.overlap({p.x + shift.x, p.y + shift.y, p.yaw});
+          free = !cells || cells == SIZE_MAX;
+          return !cells;
+        });
+        return free;
+      };
+    if (isFree({}, padded)) {return {};}
+    const auto shifts = freeGoals({}, max_sidestep_, [](Pose) {return false;});
+    for (auto * check : {&padded, &body}) {
+      if (check == &body && isFree({}, body)) {return {};}
+      for (const auto & shift : shifts) {
+        if (isFree(shift, *check)) {return shift;}
+      }
+    }
+    return tracker_->sidestep();
   }
 
   // Travel to the first contact on the rest of the route, as far as the local
   // costmap reaches. This finds an obstacle long before obstacleCap does.
-  double routeContact(FootprintCheck & check) const
+  double routeContact(FootprintCheck & body, size_t overlap) const
   {
     double contact = INFINITY;
     tracker_->ahead([&](Pose pose, double travel) {
-      if (!check(pose)) {return true;}
-      const auto & hit = check.contacts.back();
-      // Without any cell the footprint only leaves the costmap.
-      if (!hit.lethal.empty() || !hit.unknown.empty()) {contact = travel;}
+      const auto shift = tracker_->sidestep();
+      const auto cells = body.overlap({pose.x + shift.x, pose.y + shift.y, pose.yaw});
+      if (cells <= overlap) {return true;}
+      if (cells != SIZE_MAX) {contact = travel;}
       return false;
     });
     return contact;
@@ -522,7 +565,7 @@ private:
     msg.costmap_stale_time = t - last_fresh_;
     if (t - last_fresh_ > stale_grace_) {return hold("stale costmap", dt, "Stale costmap");}
 
-    Pose measured, local;
+    Pose measured, local, center;
     try {
       const auto odom = odomPose();
       const auto correction = transform(frame_, odom_->header.frame_id);
@@ -531,6 +574,7 @@ private:
       map_to_odom_ = correction;
       have_map_ = true;
       local = transform(map_->getGlobalFrameID(), frame_);
+      center = transform(map_->getBaseFrameID(), "base_link");
     } catch (const tf2::TransformException & ex) {
       return hold(ex.what(), dt, "Transform unavailable");
     }
@@ -548,16 +592,24 @@ private:
     }
 
     double cap;
+    Velocity limit;
     std::vector<Pose> trace;
     {
-      const auto footprint = map_->getRobotFootprint();
+      const auto footprint = map_->getUnpaddedRobotFootprint();
+      const auto padded_footprint = map_->getRobotFootprint();
       auto & map = *map_->getCostmap();
       std::lock_guard lock(*map.getMutex());
-      FootprintCheck check(map, footprint, local);
-      cap = obstacleCap(pose, check, trace);
-      if (t - route_checked_ >= route_check_period) {
+      FootprintCheck body(map, footprint, local), padded(map, padded_footprint, local);
+      const auto overlap = body.overlap(pose);
+      limit = obstacleLimit(
+        body.nearestObstacle(compose(pose, center), params_.clear_obstacle_distance), params_);
+      tracker_->setLimit(limit);
+      const bool check_route = t - route_checked_ >= route_check_period;
+      if (check_route) {tracker_->setSidestep(findSidestep(body, padded));}
+      cap = obstacleCap(pose, body, padded, overlap, trace);
+      if (check_route) {
         route_checked_ = t;
-        route_contact_ = routeContact(check);
+        route_contact_ = routeContact(body, overlap);
         if (std::isinf(route_contact_)) {
           blocked_since_ = 0;
         } else if (!blocked_since_) {
@@ -609,7 +661,10 @@ private:
     if (i < legs.size() && legs[i].direction) {
       msg.planned_speed = legs[i].speed(tracker_->progress());
     }
+    const bool near = limit.v < msg.planned_speed;
+    msg.planned_speed = std::min(msg.planned_speed, limit.v);
     limiter_ = std::isfinite(cap) && cap < msg.planned_speed ? "obstacle" :
+      near ? "near obstacle" :
       std::abs(out.cmd.v) < .9 * msg.planned_speed ? "steering or ramp" : "path";
     msg.leg = i;
     msg.remaining = out.remaining;

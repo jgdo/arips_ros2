@@ -20,7 +20,7 @@ float64 goal_distance
 # Physical velocity requested, before wheel scaling (m/s, rad/s).
 float64 linear_velocity
 float64 angular_velocity
-# Planned speed at this place and the faster-wheel cap from obstacles (m/s).
+# Planned speed at this place, including the limit close to obstacles, and the faster-wheel cap from obstacles (m/s).
 float64 planned_speed
 float64 obstacle_speed_cap
 # Travel to the first obstacle on the route within the local costmap (m), or -1.

@@ -23,4 +23,24 @@ std::vector<Pose> freeGoals(Pose goal, double reach, Blocked && blocked)
   });
   return poses;
 }
+
+// Whether the robot can leave or reach the pose in a straight line, forward or
+// backward, with some space at the sides.
+template<typename Blocked>
+bool approachable(Pose goal, Blocked && blocked, double margin = 0)
+{
+  constexpr double length = .3, step = .02;
+  const double c = std::cos(goal.yaw), s = std::sin(goal.yaw);
+  for (int direction : {-1, 1}) {
+    bool free = true;
+    for (double side : {0., -margin, margin}) {
+      for (double d = 0; free && d <= length; d += step) {
+        const double x = direction * d;
+        free = !blocked(Pose{goal.x + c * x - s * side, goal.y + s * x + c * side, goal.yaw});
+      }
+    }
+    if (free) {return true;}
+  }
+  return false;
+}
 }  // namespace arips_controller

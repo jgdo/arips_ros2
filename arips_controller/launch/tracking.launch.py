@@ -15,7 +15,7 @@ def generate_launch_description():
         PathJoinSubstitution([FindPackageShare('arips_stage'), 'launch', 'stage.launch.py']),
         condition=IfCondition(LaunchConfiguration('start_stage')),
         launch_arguments={key: LaunchConfiguration(key)
-                          for key in ('gui', 'rviz', 'odom_drift')}.items(),
+                          for key in ('gui', 'rviz', 'odom_drift', 'world')}.items(),
     )
     navigation = IncludeLaunchDescription(
         PathJoinSubstitution([FindPackageShare('arips_launch'), 'launch', 'nav2.launch.py']),
@@ -35,6 +35,8 @@ def generate_launch_description():
         DeclareLaunchArgument('gui', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='false'),
         DeclareLaunchArgument('odom_drift', default_value='true'),
+        DeclareLaunchArgument('world', default_value='map_tuning',
+                              description='World of arips_stage: map_tuning, lu or lu_gazebo'),
         DeclareLaunchArgument('enable_plan_preview', default_value='true'),
         DeclareLaunchArgument(
             'behavior', default_value='navigate_to_pose_replanning',

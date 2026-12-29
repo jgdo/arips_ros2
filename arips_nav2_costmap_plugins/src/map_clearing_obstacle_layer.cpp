@@ -4,6 +4,7 @@
 #include <cmath>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 
 #include "nav2_costmap_2d/cost_values.hpp"
 #include "pluginlib/class_list_macros.hpp"
@@ -24,10 +25,13 @@ void MapClearingObstacleLayer::onInitialize()
   min_views_ = node->declare_or_get_parameter(getFullName("min_views"), 3);
   keep_distance_ = node->declare_or_get_parameter(getFullName("keep_distance"), 0.1);
   cleared_time_ = node->declare_or_get_parameter(getFullName("cleared_time"), 60.0);
-  if (min_views_ < 1 || !(keep_distance_ >= 0.0) || !(cleared_time_ > 0.0)) {
+  merge_distance_ = node->declare_or_get_parameter(getFullName("merge_distance"), 0.0);
+  if (min_views_ < 1 || !(keep_distance_ >= 0.0) || !(cleared_time_ > 0.0) ||
+    !(merge_distance_ >= 0.0))
+  {
     throw std::invalid_argument(
             "MapClearingObstacleLayer: min_views and cleared_time must be positive, "
-            "keep_distance must not be negative");
+            "keep_distance and merge_distance must not be negative");
   }
   ObstacleLayer::onInitialize();
   // Tell cells seen free apart from cells never seen, independent of
@@ -98,6 +102,33 @@ bool MapClearingObstacleLayer::obstacleNear(int mx, int my) const
   return false;
 }
 
+bool MapClearingObstacleLayer::seenFree(int mx, int my) const
+{
+  if (costmap_[getIndex(mx, my)] != NO_INFORMATION) {
+    return costmap_[getIndex(mx, my)] == FREE_SPACE;
+  }
+  const int reach = static_cast<int>(std::floor(0.03 / getResolution() + 1e-6));
+  const int width = getSizeInCellsX(), height = getSizeInCellsY();
+  const auto freeTowards = [&](int dx, int dy) {
+      for (int i = 1; i <= reach; ++i) {
+        const int x = mx + i * dx, y = my + i * dy;
+        if (x < 0 || y < 0 || x >= width || y >= height) {
+          return false;
+        }
+        if (costmap_[getIndex(x, y)] != NO_INFORMATION) {
+          return costmap_[getIndex(x, y)] == FREE_SPACE;
+        }
+      }
+      return false;
+    };
+  for (const auto & [dx, dy] : {std::pair{1, 0}, {0, 1}, {1, 1}, {1, -1}}) {
+    if (freeTowards(dx, dy) && freeTowards(-dx, -dy)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void MapClearingObstacleLayer::updateCosts(
   nav2_costmap_2d::Costmap2D & master_grid,
   int min_i, int min_j, int max_i, int max_j)
@@ -119,7 +150,7 @@ void MapClearingObstacleLayer::updateCosts(
           continue;
         }
         auto view = views_.find(key(mx, my));
-        if (seen == FREE_SPACE) {
+        if (seenFree(mx, my)) {
           if (view == views_.end()) {
             view = views_.emplace(key(mx, my), View{}).first;
           }
@@ -132,7 +163,36 @@ void MapClearingObstacleLayer::updateCosts(
       }
     }
   }
+  if (enabled_ && merge_distance_ > 0.0) {
+    mergeWithMap(master_grid, min_i, min_j, max_i, max_j);
+  }
   ObstacleLayer::updateCosts(master_grid, min_i, min_j, max_i, max_j);
+}
+
+void MapClearingObstacleLayer::mergeWithMap(
+  const nav2_costmap_2d::Costmap2D & map, int min_i, int min_j, int max_i, int max_j)
+{
+  const int reach = static_cast<int>(std::floor(merge_distance_ / getResolution() + 1e-6));
+  // Outside the updated area, the map still contains earlier sensor obstacles.
+  const auto wallNear = [&](int mx, int my) {
+      for (int y = std::max(min_j, my - reach); y <= std::min(max_j - 1, my + reach); ++y) {
+        for (int x = std::max(min_i, mx - reach); x <= std::min(max_i - 1, mx + reach); ++x) {
+          if (map.getCost(x, y) == LETHAL_OBSTACLE) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+  for (int my = min_j; my < max_j; ++my) {
+    for (int mx = min_i; mx < max_i; ++mx) {
+      auto & cell = costmap_[getIndex(mx, my)];
+      // The next scan marks it again if the map obstacle is gone by then.
+      if (cell == LETHAL_OBSTACLE && wallNear(mx, my)) {
+        cell = NO_INFORMATION;
+      }
+    }
+  }
 }
 
 }  // namespace arips_nav2_costmap_plugins

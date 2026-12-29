@@ -29,3 +29,14 @@ TEST(FreeGoal, NothingFreeOrDisabled)
   // Free space just outside the reach does not count.
   EXPECT_TRUE(freeGoals({}, .1, [](Pose p) {return p.x < .105;}).empty());
 }
+
+TEST(FreeGoal, ApproachableAlongAStraightLine)
+{
+  // A passage along x, 0.06 m wide for the center, that ends at x = 0.1.
+  const auto passage = [](Pose p) {return p.x > .1 || std::abs(p.y) > .03;};
+  EXPECT_TRUE(approachable({0, 0, 0}, passage));
+  EXPECT_TRUE(approachable({0, 0, std::numbers::pi}, passage)) << "backward";
+  EXPECT_TRUE(approachable({0, .025, 0}, passage));
+  EXPECT_FALSE(approachable({0, .025, 0}, passage, .01)) << "too close to the side";
+  EXPECT_FALSE(approachable({0, 0, std::numbers::pi / 2}, passage)) << "across the passage";
+}

@@ -83,6 +83,56 @@
       </link>
     </model>
 
+    <!-- Table plate in the office corner, flush with the walls of lu.stl: x -0.425..0.275,
+         y -1.749..-0.299, 5 cm thick, top at z 0.75. The dark block below fills
+         the space down to the ground so that the lidar sees the table. Red area in arips_maps/maps/lu_gazebo_grid_table.png. -->
+    <model name="table">
+      <static>true</static>
+      <pose>-0.075 -1.024 0.725 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <box><size>0.7 1.45 0.05</size></box>
+          </geometry>
+          <!-- bit 0x01 like the walls -->
+          <surface><contact><collide_bitmask>0x01</collide_bitmask></contact></surface>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box><size>0.7 1.45 0.05</size></box>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr>
+              <metal>
+                <albedo_map>package://arips_maps/assets/table_wood.png</albedo_map>
+                <metalness>0.0</metalness>
+                <roughness>0.7</roughness>
+              </metal>
+            </pbr>
+          </material>
+        </visual>
+        <collision name="base_collision">
+          <pose>0 0 -0.375 0 0 0</pose>
+          <geometry>
+            <box><size>0.7 1.45 0.7</size></box>
+          </geometry>
+          <surface><contact><collide_bitmask>0x01</collide_bitmask></contact></surface>
+        </collision>
+        <visual name="base_visual">
+          <pose>0 0 -0.375 0 0 0</pose>
+          <geometry>
+            <box><size>0.7 1.45 0.7</size></box>
+          </geometry>
+          <material>
+            <ambient>0.08 0.08 0.08 1</ambient>
+            <diffuse>0.08 0.08 0.08 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
     <!-- Door with frame in the doorway of lu.stl (wall y 2.0..2.35), from the CAD exports
          door_solid_frame.glb and door_solid_door.glb (both share the CAD coordinates:
          x thickness with the handle on +x; frame y -0.062..0.916, leaf y 0..0.854, hinge

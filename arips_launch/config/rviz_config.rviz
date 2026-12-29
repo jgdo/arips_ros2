@@ -26,12 +26,10 @@ Panels:
         - /Image1
         - /Filtered Scan1/Topic1
         - /Object pregrasp pose1/Topic1
-        - /Kinect Filtered1/Topic1
         - /Odometry1/Shape1
         - /Odometry1/Covariance1
         - /Compare odom1/Namespaces1
-        - /Wheel1
-      Splitter Ratio: 0.4874371886253357
+      Splitter Ratio: 0.48801368474960327
     Tree Height: 509
   - Class: rviz_common/Selection
     Name: Selection
@@ -51,7 +49,7 @@ Panels:
     Experimental: false
     Name: Time
     SyncMode: 0
-    SyncSource: ""
+    SyncSource: LaserScan Deskewed
   - Class: arips_navigation_rviz/NavigationPanel
     Name: Navigation
   - Class: arips_controller/Arips Controller Debugging
@@ -98,20 +96,18 @@ Visualization Manager:
           Value: false
         claw_passive:
           Value: false
+        depth_camera_link:
+          Value: true
+        depth_camera_link_corrected:
+          Value: true
         door_gripper:
           Value: false
-        front_caster:
-          Value: true
-        kinect_camera_link:
-          Value: true
-        kinect_camera_optical_frame:
+        imu_link:
           Value: true
         kinect_link:
           Value: false
         laser_frame:
           Value: false
-        left_drive_wheel:
-          Value: true
         left_wheel:
           Value: false
         link_0:
@@ -126,14 +122,10 @@ Visualization Manager:
           Value: false
         odom:
           Value: false
-        rear_caster:
-          Value: true
-        right_drive_wheel:
+        rgb_camera_link:
           Value: true
         right_wheel:
           Value: false
-        sim_ballast:
-          Value: true
         tool0:
           Value: false
         wrist_cam_base:
@@ -150,7 +142,7 @@ Visualization Manager:
           odom:
             arips_wheel_center:
               base_link:
-                front_caster:
+                depth_camera_link_corrected:
                   {}
                 laser_frame:
                   {}
@@ -159,8 +151,10 @@ Visualization Manager:
                     alu:
                       kinect_link:
                         camera_base:
-                          kinect_camera_link:
-                            kinect_camera_optical_frame:
+                          depth_camera_link:
+                            imu_link:
+                              {}
+                            rgb_camera_link:
                               {}
                 link_0:
                   link_1:
@@ -178,14 +172,6 @@ Visualization Manager:
                         wrist_cam_base:
                           wrist_cam_link:
                             {}
-                rear_caster:
-                  {}
-                sim_ballast:
-                  {}
-              left_drive_wheel:
-                {}
-              right_drive_wheel:
-                {}
       Update Interval: 0
       Value: true
     - Alpha: 0.5
@@ -279,10 +265,6 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        arips_wheel_center:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
         base_link:
           Alpha: 1
           Show Axes: false
@@ -312,29 +294,7 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        front_caster:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        kinect_camera_link:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-        kinect_camera_optical_frame:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
         kinect_link:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        laser_frame:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-        left_drive_wheel:
           Alpha: 1
           Show Axes: false
           Show Trail: false
@@ -364,25 +324,11 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        rear_caster:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        right_drive_wheel:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
         right_wheel:
           Alpha: 1
           Show Axes: false
           Show Trail: false
           Value: true
-        sim_ballast:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
         tool0:
           Alpha: 1
           Show Axes: false
@@ -485,7 +431,7 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /local_costmap/published_footprint
       Value: false
-    - Alpha: 0.30000001192092896
+    - Alpha: 0.4000000059604645
       Binary representation: false
       Binary threshold: 100
       Class: rviz_default_plugins/Map
@@ -508,13 +454,13 @@ Visualization Manager:
         Value: /local_costmap/costmap_updates
       Use Timestamp: false
       Value: true
-    - Alpha: 0.30000001192092896
+    - Alpha: 0.20000000298023224
       Binary representation: false
       Binary threshold: 100
       Class: rviz_default_plugins/Map
       Color Scheme: costmap
       Draw Behind: false
-      Enabled: true
+      Enabled: false
       Name: Global costmap
       Topic:
         Depth: 5
@@ -530,7 +476,7 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /global_costmap/costmap_updates
       Use Timestamp: false
-      Value: true
+      Value: false
     - Alpha: 1
       Buffer Length: 1
       Class: rviz_default_plugins/Path
@@ -1035,7 +981,10 @@ Visualization Manager:
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Door Handle Keypoints
-      Namespaces: true
+      Namespaces:
+        Value: true
+        door_handle_sonnet/handle_end: true
+        door_handle_sonnet/handle_start: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -1180,6 +1129,40 @@ Visualization Manager:
       Axis: Z
       Channel Name: intensity
       Class: rviz_default_plugins/PointCloud2
+      Color: 255; 128; 0
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: false
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Max Intensity: 4096
+      Min Color: 0; 0; 0
+      Min Intensity: 0
+      Name: Local voxels
+      Position Transformer: XYZ
+      Selectable: true
+      Size (Pixels): 3
+      Size (m): 0.012500000186264515
+      Style: Boxes
+      Topic:
+        Depth: 1
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /kinect/points2_filtered
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: false
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: intensity
+      Class: rviz_default_plugins/PointCloud2
       Color: 255; 255; 255
       Color Transformer: Intensity
       Decay Time: 0
@@ -1205,40 +1188,6 @@ Visualization Manager:
       Use Fixed Frame: true
       Use rainbow: true
       Value: false
-    - Alpha: 1
-      Autocompute Intensity Bounds: true
-      Autocompute Value Bounds:
-        Max Value: 10
-        Min Value: -10
-        Value: true
-      Axis: Z
-      Channel Name: intensity
-      Class: rviz_default_plugins/PointCloud2
-      Color: 255; 128; 0
-      Color Transformer: FlatColor
-      Decay Time: 0
-      Enabled: true
-      Invert Rainbow: false
-      Max Color: 255; 255; 255
-      Max Intensity: 4096
-      Min Color: 0; 0; 0
-      Min Intensity: 0
-      Name: Local voxels
-      Position Transformer: XYZ
-      Selectable: true
-      Size (Pixels): 3
-      Size (m): 0.012500000186264515
-      Style: Boxes
-      Topic:
-        Depth: 1
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /local_costmap/local_costmap/stvl_layer/voxel_grid
-      Use Fixed Frame: true
-      Use rainbow: true
-      Value: true
     - Angle Tolerance: 0.10000000149011612
       Class: rviz_default_plugins/Odometry
       Covariance:
@@ -1422,7 +1371,7 @@ Visualization Manager:
   Value: true
   Views:
     Current:
-      Angle: -1.5499987602233887
+      Angle: -0.019999969750642776
       Class: rviz_default_plugins/TopDownOrtho
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
@@ -1432,12 +1381,27 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Scale: 315.8421936035156
+      Scale: 1319.23291015625
       Target Frame: <Fixed Frame>
       Value: TopDownOrtho (rviz_default_plugins)
-      X: -0.35070985555648804
-      Y: -0.16788361966609955
-    Saved: ~
+      X: -0.7703489661216736
+      Y: -0.35330164432525635
+    Saved:
+      - Angle: 0
+        Class: rviz_default_plugins/TopDownOrtho
+        Enable Stereo Rendering:
+          Stereo Eye Separation: 0.05999999865889549
+          Stereo Focal Distance: 1
+          Swap Stereo Eyes: false
+          Value: false
+        Invert Z Axis: false
+        Name: TopDownOrtho
+        Near Clip Distance: 0.009999999776482582
+        Scale: 375.8172912597656
+        Target Frame: <Fixed Frame>
+        Value: TopDownOrtho (rviz_default_plugins)
+        X: -0.2776437997817993
+        Y: 0.1578642725944519
 Window Geometry:
   Arips Controller Debugging:
     collapsed: false
@@ -1456,7 +1420,7 @@ Window Geometry:
     collapsed: false
   Navigation:
     collapsed: false
-  QMainWindow State: 000000ff00000000fd0000000400000000000001fe0000038ffc020000000ffb0000001200530065006c0065006300740069006f006e00000001e10000009b0000005c00fffffffb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb0000000a0049006d00610067006500000000ac000003eb0000001600fffffffb0000000c00430061006d00650072006100000000b0000003e60000000000000000fb0000000c00430061006d0065007200610200000b360000011700000502000003e2fb0000000a0049006d00610067006500000000af000003e80000000000000000fb0000000a0049006d00610067006501000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000001600fffffffb000000280020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000000000000000fb00000044004d006f00740069006f006e0050006c0061006e006e0069006e00670020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000001600000016000000010000010f000003e8fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000004b0000000c8fc0100000002fc00000000000004b0000001dd00fffffffa000000000200000003fb00000014004e0061007600690067006100740069006f006e0100000000ffffffff0000004800fffffffb0000002600530065006d0061006e0074006900630020004d0061007000200045006400690074006f00720100000000ffffffff0000008000fffffffb000000340041007200690070007300200043006f006e00740072006f006c006c0065007200200044006500620075006700670069006e0067010000003a000000ae000000ae00fffffffb00000018004e0061007600690067006100740069006f006e002000320000000000000004b0000000000000000000000003000004b000000285fc0100000003fb000000100044006900730070006c0061007900730100000000000002580000015600fffffffc0000025e000002520000025200fffffffa000000030200000006fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000001c004d006f00740069006f006e0050006c0061006e006e0069006e00670000000000ffffffff0000016200fffffffb0000000a005600690065007700730100000000ffffffff0000009e00fffffffb0000000a005600690065007700730100000000ffffffff0000000000000000fb0000000800540069006d0065010000065a000000c70000003600fffffffb0000000800540069006d00650100000000000004500000000000000000000004b00000038a00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd0000000400000000000001fe0000038ffc020000000ffb0000001200530065006c0065006300740069006f006e00000001e10000009b0000005c00fffffffb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb0000000a0049006d00610067006500000000ac000003eb0000001600fffffffb0000000c00430061006d00650072006100000000b0000003e60000000000000000fb0000000c00430061006d0065007200610200000b360000011700000502000003e2fb0000000a0049006d00610067006500000000af000003e80000000000000000fb0000000a0049006d00610067006501000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000000000000000fb0000000c00430061006d00650072006100000000af000003e80000001600fffffffb000000280020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000000000000000fb00000044004d006f00740069006f006e0050006c0061006e006e0069006e00670020002d0020005400720061006a006500630074006f0072007900200053006c00690064006500720000000000ffffffff0000001600000016000000010000010f000003e8fc0200000001fb0000001200530065006c0065006300740069006f006e010000025a000000b2000000000000000000000002000004b0000000c8fc0100000002fc00000000000004b00000020c00fffffffa000000000200000003fb00000014004e0061007600690067006100740069006f006e0100000000ffffffff0000004800fffffffb0000002600530065006d0061006e0074006900630020004d0061007000200045006400690074006f00720100000000ffffffff0000008000fffffffb000000340041007200690070007300200043006f006e00740072006f006c006c0065007200200044006500620075006700670069006e0067010000003a000000ae000000ae00fffffffb00000018004e0061007600690067006100740069006f006e002000320000000000000004b0000000000000000000000003000004b000000285fc0100000003fb000000100044006900730070006c0061007900730100000000000002580000015600fffffffc0000025e000002520000025200fffffffa000000030200000006fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000000ffffffff0000000000000000fb0000001c004d006f00740069006f006e0050006c0061006e006e0069006e00670000000000ffffffff0000016200fffffffb0000000a005600690065007700730100000000ffffffff0000009e00fffffffb0000000a005600690065007700730100000000ffffffff0000000000000000fb0000000800540069006d0065010000065a000000c70000003600fffffffb0000000800540069006d00650100000000000004500000000000000000000004b00000038a00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Selection:
     collapsed: false
   Semantic Map Editor:

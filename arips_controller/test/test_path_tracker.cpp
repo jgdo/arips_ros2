@@ -116,6 +116,44 @@ std::vector<std::pair<const char *, std::vector<Pose>>> routes()
   };
 }
 
+TEST(PathTracker, slowsDownCloseToObstacles)
+{
+  TrackingParams params;
+  EXPECT_DOUBLE_EQ(obstacleLimit(.1, params).v, .1);
+  EXPECT_DOUBLE_EQ(obstacleLimit(.3, params).v, .1);
+  EXPECT_NEAR(obstacleLimit(.35, params).v, .2, 1e-9);
+  EXPECT_NEAR(obstacleLimit(.35, params).w, params.max_rot_vel * 2 / 3, 1e-9);
+  EXPECT_DOUBLE_EQ(obstacleLimit(.4, params).v, params.max_vel);
+  EXPECT_DOUBLE_EQ(obstacleLimit(INFINITY, params).w, params.max_rot_vel);
+  params.max_vel = .05;  // Never faster than max_vel.
+  EXPECT_DOUBLE_EQ(obstacleLimit(.1, params).v, .05);
+  params.max_vel = .3;
+
+  const auto limit = obstacleLimit(.2, params);
+  for (const auto & points : {bend(.5, 1.5708), bend(.15, 3.),
+      std::vector<Pose>{{0, 0, 0}, {0, 0, 2.}}})
+  {
+    PathTracker tracker(std::make_shared<ReferencePath>(
+        ReferencePath::build(points, params, clear)), params);
+    tracker.setLimit(limit);
+    Pose pose{};
+    double v = 0, w = 0;
+    auto phase = PathTracker::Phase::Drive;
+    for (int i = 0; i < 2500 && phase != PathTracker::Phase::Done; ++i) {
+      const bool rest = !tracker.last().v && !tracker.last().w;
+      const auto out = tracker.step(pose, params.period, 9, rest);
+      phase = out.phase;
+      v = std::max(v, std::abs(out.cmd.v));
+      w = std::max(w, std::abs(out.cmd.w));
+      pose = predict(pose, out.cmd, params.period);
+    }
+    EXPECT_EQ(phase, PathTracker::Phase::Done);
+    EXPECT_LE(v, limit.v + 1e-9);
+    EXPECT_LE(w, limit.w + 1e-9);
+    EXPECT_GT(std::max(v / limit.v, w / limit.w), .95);
+  }
+}
+
 // The robot stands turned away from the path, for example after a pause.
 TEST(PathTracker, turningTowardsThePathKeepsTheLeg)
 {

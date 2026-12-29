@@ -10,6 +10,10 @@ struct TrackingParams
   // Speed limits, in metres, seconds and radians.
   double max_vel = .3, max_rot_vel = 1.15, max_centrifugal_accel = .2;
   double deceleration = .6, rot_acceleration = 1.5;
+  // Close to obstacles, measured from the robot center: near_obstacle_speed up
+  // to near_obstacle_distance, max_vel from clear_obstacle_distance.
+  double near_obstacle_speed = .10;
+  double near_obstacle_distance = .30, clear_obstacle_distance = .40;
   double wheel_acceleration = 1., brake_acceleration = 2.;
   double wheel_distance = .324;
   double goal_slowdown_distance = .35, goal_crawl_distance = .05;
@@ -311,7 +315,6 @@ private:
     Pose goal{};
     for (auto p : run) {goal = p.at(goal);}
     double time = ref::travelTime(best, params);
-    const auto near = [&](Pose p) {return fit::distance(p, start) < 1. && blocked(p);};
     for (double radius : {.36, .28, .20, .14, .09, .05}) {
       auto shape = fit::smooth(run, length, radius);
       // A second, shorter window removes the corners of the curvature ramp.
@@ -321,7 +324,7 @@ private:
       const double t = ref::travelTime(leg, params);
       double error = 0;
       if (t < time && fit::follows(shape, start, exact, 0, exact.size() - 1, error,
-        params.smoothing_tolerance) && fit::clear(start, shape, near))
+        params.smoothing_tolerance) && fit::clear(start, shape, blocked))
       {
         time = t;
         best = std::move(leg);

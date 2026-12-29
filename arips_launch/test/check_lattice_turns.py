@@ -102,7 +102,7 @@ def check_turn(node, client, x, narrow, start_y=3.125):
 
 
 def check_occupied_goal(node, client):
-    # The padded footprint reaches 0.129 m ahead. The wall starts at x = 4.
+    # The padded footprint reaches 0.104 m ahead. The wall starts at x = 4.
     def request(overlap):
         goal = ComputePathToPose.Goal()
         goal.use_start = True
@@ -110,7 +110,7 @@ def check_occupied_goal(node, client):
         goal.start.header.frame_id = goal.goal.header.frame_id = 'map'
         goal.start.pose.position.x, goal.start.pose.position.y = 2.0, 1.5
         goal.start.pose.orientation.w = goal.goal.pose.orientation.w = 1.0
-        goal.goal.pose.position.x, goal.goal.pose.position.y = 4.0 - 0.129 + overlap, 2.5
+        goal.goal.pose.position.x, goal.goal.pose.position.y = 4.0 - 0.104 + overlap, 2.5
         return goal
 
     # A free goal is kept exactly. An occupied one moves away from the wall.
@@ -136,7 +136,7 @@ def check_tight_goal(node, client):
         request.start.pose.position.x = 2.0 + 0.001 * offset
         request.start.pose.position.y = 1.5
         request.start.pose.orientation.w = request.goal.pose.orientation.w = 1.0
-        request.goal.pose.position.x, request.goal.pose.position.y = 4.0 - 0.129 - 0.006, 2.5
+        request.goal.pose.position.x, request.goal.pose.position.y = 4.0 - 0.104 - 0.006, 2.5
         end, goal = plan(node, client, request)[-1].position, request.goal.pose.position
         assert math.hypot(end.x - goal.x, end.y - goal.y) < 1e-6
 

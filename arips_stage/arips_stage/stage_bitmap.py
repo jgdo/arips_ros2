@@ -14,6 +14,10 @@ def generate_stage_bitmap(source, target) -> tuple[int, int]:
 
         # Stage's pixel threshold is 127, so unknown (205) counts as free space.
         with image.point(lambda value: 0 if value <= 127 else 255, mode='L') as bitmap:
+            # Stage scales the black pixels, not the image, to the model size. Without
+            # black pixels at the borders, all walls would be displaced.
+            bitmap.putpixel((0, 0), 0)
+            bitmap.putpixel((bitmap.width - 1, bitmap.height - 1), 0)
             bitmap.save(target, format='PNG')
             return bitmap.size
 

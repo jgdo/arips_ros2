@@ -1,0 +1,42 @@
+# ARIPS robot in the lu map, inside the booth around the map origin.
+#
+# The launch generates the floorplan bitmap next to a temporary copy of this
+# world. The worlds "lu" (walls of the SLAM map) and "lu_gazebo" (walls of the
+# Gazebo world) share this file, both maps have the same size and origin
+# (origin [-9.625 -2.399] m, 0.05 m/px, 289x187 px -> 14.45 x 9.35 m).
+# See map_tuning.world for the placement of the bitmap and the topics.
+
+include "arips.inc"
+
+# Resolution of the underlying raytrace grid in meters. Stage compares the cells of
+# the robot outline and of the walls, so it stops the robot up to two cells before
+# contact. At 0.01 that pinned it with 15 mm of space left in the booth.
+resolution 0.005
+
+window
+(
+  size [715.0 470.0]
+  scale 40.0
+  center [-2.400 2.276]
+  rotate [0 0]
+  show_data 1
+)
+
+floorplan
+(
+  name "lu"
+  bitmap "floorplan.png"
+  size [14.450 9.350 1.000]
+  # pose z stays 0 so the 1 m walls cover the laser plane (1 mm above ground)
+  pose [-2.400 2.276 0 0]
+  gui_move 0
+)
+
+arips
+(
+  name "arips"
+  pose [0 0 0 0]
+
+  # See map_tuning.world.
+  arips_laser(pose [-0.116 0 0.001 180])
+)

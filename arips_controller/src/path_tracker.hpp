@@ -5,6 +5,15 @@
 
 namespace arips_controller
 {
+// Highest linear and rotational speed at this distance to the nearest obstacle.
+inline Velocity obstacleLimit(double distance, const TrackingParams & p)
+{
+  const double t = std::clamp((distance - p.near_obstacle_distance) /
+    (p.clear_obstacle_distance - p.near_obstacle_distance), 0., 1.);
+  const double v = std::lerp(std::min(p.near_obstacle_speed, p.max_vel), p.max_vel, t);
+  return {v, p.max_rot_vel * v / p.max_vel};
+}
+
 // Steers along a fixed reference. Copies share the geometry, so a copy can
 // simulate the closed loop ahead of the robot.
 class PathTracker
@@ -27,8 +36,8 @@ private:
   bool located_ = false, finishing_ = false, aligning_ = false, ending_ = false;
   bool pivoting_ = false;
   double pivot_turn_ = 0;
-  Pose offset_{};
-  Velocity last_{};
+  Pose offset_{}, sidestep_{};
+  Velocity last_{}, limit_{INFINITY, INFINITY};
 
 public:
   PathTracker() = default;
@@ -41,6 +50,12 @@ public:
   const ReferencePath & path() const {return *path_;}
   Velocity last() const {return last_;}
   Pose offset() const {return offset_;}
+  // Drive beside the reference by this much, in map coordinates. Used where
+  // the map and with it the reference do not quite match the real obstacles.
+  void setSidestep(Pose shift) {sidestep_ = shift;}
+  Pose sidestep() const {return sidestep_;}
+  // Highest linear and rotational speed, for example close to obstacles.
+  void setLimit(Velocity limit) {limit_ = limit;}
   double progress() const {return s_;}
   size_t leg() const {return leg_;}
 
@@ -107,7 +122,8 @@ public:
   Output step(Pose raw, double dt, double speed_cap, bool rest)
   {
     const double fade = std::exp(-dt / params_.correction_time);
-    offset_ = {offset_.x * fade, offset_.y * fade, offset_.yaw * fade};
+    offset_ = {std::lerp(-sidestep_.x, offset_.x, fade), std::lerp(-sidestep_.y, offset_.y, fade),
+      offset_.yaw * fade};
     const Pose pose{raw.x + offset_.x, raw.y + offset_.y, raw.yaw + offset_.yaw};
     if (speed_cap <= 0) {return stop(dt);}
     for (size_t guard = 0; guard < path_->legs.size() + 2; ++guard) {
@@ -214,9 +230,9 @@ private:
     // The profile reaches zero only at the end. Keep moving until there.
     v = std::max(v, std::min(.01, left / dt));
     const double size = std::abs(curvature);
-    v = std::min(v, speed_cap / (1 + size * params_.wheel_distance / 2));
+    v = std::min({v, limit_.v, speed_cap / (1 + size * params_.wheel_distance / 2)});
     if (size > 0) {
-      v = std::min({v, params_.max_rot_vel / size,
+      v = std::min({v, std::min(params_.max_rot_vel, limit_.w) / size,
         std::sqrt(params_.max_centrifugal_accel / size)});
     }
     out.cmd = last_ = ramp({leg.direction * v, v * curvature}, dt,
@@ -241,7 +257,7 @@ private:
     if (std::abs(left) < params_.pivot_tolerance) {finishing_ = true;}
     double w = 0;
     if (!finishing_) {
-      w = std::min({rate, std::sqrt(2 * params_.rot_acceleration * std::abs(left)),
+      w = std::min({rate, limit_.w, std::sqrt(2 * params_.rot_acceleration * std::abs(left)),
           std::abs(left) / dt, 2 * speed_cap / params_.wheel_distance});
       pivot_turn_ = left;
     }

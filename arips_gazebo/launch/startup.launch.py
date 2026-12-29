@@ -12,7 +12,7 @@ from launch_ros.substitutions import FindPackageShare
 # Static 2D map (in arips_maps/maps) and semantic map (in arips_semantic_map/maps) per world.
 # Their frames match the Gazebo world frame.
 WORLD_MAPS = {
-    'lu': ('lu_5_okt_2026_lyrical.yaml', 'map_lu.yaml'),
+    'lu': ('lu_gazebo_nav_map.yaml', 'map_lu.yaml'),
 }
 
 
