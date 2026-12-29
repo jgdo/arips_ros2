@@ -114,3 +114,7 @@
 - **Python signal handlers must not set a `threading.Event` that the main thread waits for.** The
   handler can interrupt `wait()` while it holds the lock of the event, and `set()` then blocks forever.
   This left an old skill server running next to the new one, and both executed every goal.
+- **The gz CLI sometimes did not find the running world** ("No publishers on topic") for up to 30 s,
+  while the simulation went on, on a computer with several network interfaces. This broke the scripts
+  that reset the world. After starting the simulation with `GZ_IP=127.0.0.1` it did not happen
+  again in 380 calls within 4 minutes. The CLI needs no setting.

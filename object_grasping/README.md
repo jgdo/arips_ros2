@@ -206,7 +206,7 @@ ros2 launch object_grasping object_skills.launch.py
 In Gazebo, with the door open from the beginning:
 
 ```bash
-ros2 launch arips_gazebo startup.launch.py world:=lu door_open:=true
+GZ_IP=127.0.0.1 ros2 launch arips_gazebo startup.launch.py world:=lu door_open:=true
 ros2 service call /component_manager/start_component \
     component_manager_msgs/srv/StartComponent "{name: full_navigation}"
 ros2 launch arips_gazebo grasping.launch.py skills:=true
