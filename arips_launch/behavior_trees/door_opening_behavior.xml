@@ -13,6 +13,12 @@
   -->
   <BehaviorTree ID="MainTree">
     <Sequence name="ComputeRouteAndFollow">
+      <!-- Docked at a table (NavigateAndDock), the start pose may be occupied for the planner.
+           Does nothing otherwise. If the way back is blocked, let the planner try. -->
+      <ForceSuccess>
+        <DockAtEdge name="Undock" undock="true" server_timeout="3000" error_msg="{undock_error_msg}"/>
+      </ForceSuccess>
+
       <GetCurrentPose
         current_pose="{current_pose}" />
 

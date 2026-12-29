@@ -45,6 +45,7 @@ public:
         goal_ = goal;
         cancel_seen_ = false;
         events.push_back("start " + x(goal));
+        behavior_tree = goal->get_goal()->behavior_tree;
       });
     timer_ = node->create_wall_timer(milliseconds(5), [this]() {update();});
   }
@@ -53,6 +54,7 @@ public:
 
   bool reject{false};
   bool overlap{false};
+  std::string behavior_tree;
   milliseconds cancel_delay{200};
   std::vector<std::string> events;
 
@@ -238,4 +240,14 @@ int main(int argc, char ** argv)
   const int result = RUN_ALL_TESTS();
   rclcpp::shutdown();
   return result;
+}
+
+TEST_F(NavigationClientTest, SelectsTheBehaviorTree)
+{
+  client->sendGoal(pose(1), "NavigateAndDock");
+  ASSERT_TRUE(waitFor([this]() {return server->driving();}));
+  EXPECT_EQ(server->behavior_tree, "NavigateAndDock");
+  client->sendGoal(pose(2));
+  ASSERT_TRUE(waitFor([this]() {return server->events.back() == "start 2";}));
+  EXPECT_EQ(server->behavior_tree, "");
 }

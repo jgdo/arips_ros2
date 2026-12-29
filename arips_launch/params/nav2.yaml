@@ -12,8 +12,10 @@ bt_navigator:
     navigate_to_pose:
       plugin: nav2_bt_navigator::NavigateToPoseNavigator
     default_nav_to_pose_bt_xml: $(find-pkg-share arips_launch)/behavior_trees/door_opening_behavior.xml
-    plugin_lib_names: ['arips_nav2_bt_plugins_route_counter', 'arips_nav2_bt_plugins_compute_semantic_route', 'arips_nav2_bt_plugins_pop_next_semantic_route_segment', 'arips_nav2_bt_plugins_cross_door_step', 'arips_nav2_bt_plugins_grab_door_handle', 'arips_nav2_bt_plugins_get_door_grasping_approach_pose', 'arips_nav2_bt_plugins_get_door_state', 'arips_nav2_bt_plugins_drive_around_pivot', 'arips_nav2_bt_plugins_retreat_from_pivot', 'arips_nav2_bt_plugins_drive_forward', 'arips_nav2_bt_plugins_move_arm', 'arips_nav2_bt_plugins_offset_pose']
+    plugin_lib_names: ['arips_nav2_bt_plugins_route_counter', 'arips_nav2_bt_plugins_compute_semantic_route', 'arips_nav2_bt_plugins_pop_next_semantic_route_segment', 'arips_nav2_bt_plugins_cross_door_step', 'arips_nav2_bt_plugins_grab_door_handle', 'arips_nav2_bt_plugins_get_door_grasping_approach_pose', 'arips_nav2_bt_plugins_get_door_state', 'arips_nav2_bt_plugins_drive_around_pivot', 'arips_nav2_bt_plugins_retreat_from_pivot', 'arips_nav2_bt_plugins_drive_forward', 'arips_nav2_bt_plugins_move_arm', 'arips_nav2_bt_plugins_offset_pose', 'arips_nav2_bt_plugins_dock_at_edge', 'arips_nav2_bt_plugins_get_dock_start_pose']
     always_reload_bt_xml: true
+    # A goal can select a tree by its ID, e.g. NavigateAndDock.
+    bt_search_directories: ['$(find-pkg-share arips_launch)/behavior_trees']
 
 tracking_controller:
   ros__parameters:
@@ -66,6 +68,19 @@ tracking_controller:
       # Plan again once an obstacle has been on the route this long, anywhere
       # in the local costmap. Shorter values react to people walking past.
       route_blocked_timeout: 1.0
+    # Final straight drive to a table or another obstacle edge, read for every goal.
+    DockAtEdge:
+      speed: 0.08
+      final_speed: 0.03
+      # Closer than this, continue with the stored edge and costmap. The lidar sees
+      # nothing within 0.025 m of the front, the Kinect filter removes 0.02 m.
+      snapshot_distance: 0.05
+      approach_distance: 0.30  # Gap where the straight drive starts.
+      max_angle_deg: 20.0  # Largest correction of the goal heading.
+      edge_range: 0.15  # The edge must be this close to the robot front at the goal.
+      undock_distance: 0.20
+      # Mean distance from a table edge to the first point of the Kinect cloud (3 cm voxels).
+      surface_offset: 0.0075
 
 local_costmap:
   local_costmap:

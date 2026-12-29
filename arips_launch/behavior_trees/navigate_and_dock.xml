@@ -1,0 +1,26 @@
+<!--
+  Drives to a goal pose at a table or another obstacle and docks there: the robot front touches
+  the edge, perpendicular to it. Send a normal NavigateToPose goal with behavior_tree set to
+  NavigateAndDock. The goal gives the place along the edge, its heading may be off by 20 degrees.
+  Without an edge close to the goal, the robot drives to the goal as usual.
+
+  MainTree and DriveTo are in door_opening_behavior.xml. MainTree also backs away from an edge
+  where the robot is still docked.
+-->
+<root BTCPP_format="4" main_tree_to_execute="NavigateAndDock">
+  <BehaviorTree ID="NavigateAndDock">
+    <Sequence>
+      <!-- Far enough away to see the edge. -->
+      <OffsetPose input_pose="{goal}" dx="-0.30" output_pose="{dock_view_pose}"/>
+      <SubTree ID="MainTree" name="DriveToEdge" goal="{dock_view_pose}" _autoremap="true"/>
+      <!-- Let the sensors look at the edge from here. -->
+      <Sleep msec="700"/>
+      <GetDockStartPose goal="{goal}" start_pose="{dock_start_pose}" edge_found="{dock_edge_found}" at_start="{dock_at_start}" server_timeout="3000" error_msg="{dock_error_msg}"/>
+      <SubTree ID="DriveTo" name="DriveToGoalWithoutEdge" _skipIf="dock_edge_found" _autoremap="true" goal="{goal}" next_segment_type="none"/>
+      <Sequence name="Dock" _skipIf="!dock_edge_found">
+        <SubTree ID="DriveTo" name="LineUp" _skipIf="dock_at_start" _autoremap="true" goal="{dock_start_pose}" next_segment_type="none"/>
+        <DockAtEdge goal="{goal}" gap="0.0" server_timeout="3000" error_code_id="{dock_error_code}" error_msg="{dock_error_msg}"/>
+      </Sequence>
+    </Sequence>
+  </BehaviorTree>
+</root>

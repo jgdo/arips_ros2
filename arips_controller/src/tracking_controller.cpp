@@ -1,8 +1,11 @@
 #include "collision.hpp"
 #include "control_costmap.hpp"
+#include "dock_edge.hpp"
 #include "free_goal.hpp"
 #include "path_tracker.hpp"
 
+#include <arips_action_msgs/action/dock_at_edge.hpp>
+#include <arips_action_msgs/srv/get_dock_start_pose.hpp>
 #include <arips_controller_msgs/msg/tracking_diagnostics.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav2_costmap_2d/clear_costmap_service.hpp>
@@ -11,6 +14,8 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
+#include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_srvs/srv/set_bool.hpp>
 #include <tf2/utils.hpp>
@@ -27,9 +32,15 @@ using Twist = geometry_msgs::msg::TwistStamped;
 using Flag = std_msgs::msg::Bool;
 using Pause = std_srvs::srv::SetBool;
 using Return = nav2::CallbackReturn;
+using Dock = arips_action_msgs::action::DockAtEdge;
+using DockGoal = rclcpp_action::ServerGoalHandle<Dock>;
+using DockStart = arips_action_msgs::srv::GetDockStartPose;
+using Scan = sensor_msgs::msg::LaserScan;
+using Cloud = sensor_msgs::msg::PointCloud2;
 using Diagnostics = arips_controller_msgs::msg::TrackingDiagnostics;
 
-// FollowPath server that steers continuously with /cmd_vel.
+// FollowPath server that steers continuously with /cmd_vel. DockAtEdge drives the
+// last stretch to a table with the same costmap and command output.
 class TrackingServer : public nav2::LifecycleNode
 {
   TrackingParams params_;
@@ -67,6 +78,34 @@ class TrackingServer : public nav2::LifecycleNode
   double accepted_ = 0;  // Start of the current goal.
   double route_checked_ = 0, blocked_since_ = 0, route_contact_ = INFINITY;
   bool active_ = false, paused_ = false;
+
+  // Docking. Everything is kept in the odometry frame, which does not jump.
+  struct Sighting
+  {
+    rclcpp::Time stamp;
+    std::string frame;
+    EdgeScan scan;  // In the sensor frame until placed.
+    bool placed = false;
+  };
+  static constexpr double sighting_time = .5;
+  EdgeParams edge_params_;
+  DockParams dock_params_;
+  double max_dock_angle_ = 20, edge_range_ = .15, approach_ = .30, undock_distance_ = .20;
+  nav2::Subscription<Scan>::SharedPtr scan_sub_;
+  nav2::Subscription<Cloud>::SharedPtr cloud_sub_;
+  rclcpp::Service<DockStart>::SharedPtr dock_start_;
+  rclcpp_action::Server<Dock>::SharedPtr dock_action_;
+  std::shared_ptr<DockGoal> dock_goal_;
+  std::optional<DockTracker> docking_;
+  std::deque<Sighting> sightings_;
+  Pose dock_pose_{};                    // Goal, or the start when undocking.
+  std::optional<Pose> docked_;          // Where the last docking ended.
+  double rested_since_ = 0;
+  Velocity undock_cmd_{};
+  double undock_time_ = 0;
+  // Costmap close to the edge, and its frame as seen from odometry.
+  std::unique_ptr<nav2_costmap_2d::Costmap2D> snapshot_;
+  Pose snapshot_frame_{};
   std::optional<Steady::time_point> previous_;
 
 public:
@@ -107,9 +146,15 @@ public:
     twist_sub_ = rclcpp::create_subscription<Twist>(*this, "cmd_vel",
       rclcpp::SensorDataQoS(), [this](Twist::ConstSharedPtr msg) {
         const auto & twist = msg->twist;
-        if (goal_ && !paused_ &&
+        if ((goal_ || dock_goal_) && !paused_ &&
           isTakeover({twist.linear.x, twist.angular.z}, now().seconds() - accepted_))
-        {finish(Result::FAILED_TO_MAKE_PROGRESS, "cmd_vel takeover", false);}
+        {
+          if (goal_) {
+            finish(Result::FAILED_TO_MAKE_PROGRESS, "cmd_vel takeover", false);
+          } else {
+            finishDock(Dock::Result::UNKNOWN, "cmd_vel takeover", false);
+          }
+        }
       }, options);
     pause_ = rclcpp_lifecycle::LifecycleNode::create_service<Pause>("arips_controller/set_paused",
       [this](Pause::Request::SharedPtr req, Pause::Response::SharedPtr res) {
@@ -118,11 +163,12 @@ public:
       });
     action_ = rclcpp_action::create_server<Action>(this, "follow_path",
       [this](const auto &, auto) {
-        return active_ ? rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE :
+        return active_ && !dock_goal_ ? rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE :
                rclcpp_action::GoalResponse::REJECT;
       },
       [](auto) {return rclcpp_action::CancelResponse::ACCEPT;},
       [this](std::shared_ptr<Goal> goal) {accept(goal);});
+    configureDocking();
     return Return::SUCCESS;
   }
 
@@ -146,6 +192,7 @@ public:
     active_ = false;
     timer_.reset();
     if (goal_) {finish(Result::UNKNOWN, "deactivated");}
+    if (dock_goal_) {finishDock(Dock::Result::UNKNOWN, "deactivated");}
     commands_->on_deactivate();
     diagnostics_->on_deactivate();
     reference_->on_deactivate();
@@ -159,6 +206,10 @@ public:
   Return on_cleanup(const rclcpp_lifecycle::State &) override
   {
     action_.reset();
+    dock_action_.reset();
+    dock_start_.reset();
+    scan_sub_.reset();
+    cloud_sub_.reset();
     pause_.reset();
     twist_sub_.reset();
     slip_sub_.reset();
@@ -543,6 +594,7 @@ private:
 
   const char * cycle(Diagnostics & msg)
   {
+    if (dock_goal_) {return dockCycle(msg);}
     if (!goal_) {return paused_ ? "Paused" : "Idle";}
     if (goal_->is_canceling()) {
       finish(Result::NONE, "cancel");
@@ -691,6 +743,449 @@ private:
     goal_->publish_feedback(feedback);
     return i >= legs.size() ? "Final orientation" :
            out.phase == PathTracker::Phase::Pivot ? "Turning" : "Tracking";
+  }
+
+  // ---------------------------------------------------------------- docking
+
+  void configureDocking()
+  {
+    readDockParameters();
+    // Always listen, so that the edge is known at once when it is needed.
+    scan_sub_ = create_subscription<Scan>(
+      declare_or_get_parameter("DockAtEdge.scan_topic", std::string("dscan")),
+      [this](Scan::ConstSharedPtr msg) {see(*msg);}, rclcpp::SensorDataQoS());
+    cloud_sub_ = create_subscription<Cloud>(
+      declare_or_get_parameter("DockAtEdge.cloud_topic", std::string("kinect/points2_corrected")),
+      [this](Cloud::ConstSharedPtr msg) {see(*msg);}, rclcpp::SensorDataQoS());
+    dock_start_ = rclcpp_lifecycle::LifecycleNode::create_service<DockStart>("get_dock_start_pose",
+      [this](DockStart::Request::SharedPtr req, DockStart::Response::SharedPtr res) {
+        dockStart(*req, *res);
+      });
+    dock_action_ = rclcpp_action::create_server<Dock>(this, "dock_at_edge",
+      [this](const auto &, auto) {
+        return active_ && !goal_ && !dock_goal_ ?
+               rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE :
+               rclcpp_action::GoalResponse::REJECT;
+      },
+      [](auto) {return rclcpp_action::CancelResponse::ACCEPT;},
+      [this](std::shared_ptr<DockGoal> goal) {acceptDock(goal);});
+  }
+
+  void readDockParameters()
+  {
+    const auto read = [&](const char * name, double & value) {
+        const double v = declare_or_get_parameter(std::string("DockAtEdge.") + name, value);
+        if (std::isfinite(v) && v >= 0) {
+          value = v;
+        } else {
+          RCLCPP_ERROR(get_logger(), "Invalid DockAtEdge.%s, using %g", name, value);
+        }
+      };
+    read("speed", dock_params_.speed);
+    read("final_speed", dock_params_.final_speed);
+    read("snapshot_distance", dock_params_.snapshot_distance);
+    read("surface_offset", edge_params_.surface_offset);
+    read("max_angle_deg", max_dock_angle_);
+    read("edge_range", edge_range_);
+    read("approach_distance", approach_);
+    read("undock_distance", undock_distance_);
+    dock_params_.final_speed = std::max(dock_params_.final_speed, .005);
+    dock_params_.speed = std::max(dock_params_.speed, dock_params_.final_speed);
+  }
+
+  void remember(Sighting && sighting)
+  {
+    sightings_.push_back(std::move(sighting));
+    while (sightings_.size() > 40) {sightings_.pop_front();}
+  }
+
+  void see(const Scan & msg)
+  {
+    Sighting s{rclcpp::Time(msg.header.stamp), msg.header.frame_id, {}};
+    for (size_t i = 0; i < msg.ranges.size(); ++i) {
+      const double r = msg.ranges[i], a = msg.angle_min + i * msg.angle_increment;
+      if (r >= msg.range_min && r <= std::min(1.5, double(msg.range_max))) {
+        s.scan.points.push_back({r * std::cos(a), r * std::sin(a)});
+      }
+    }
+    remember(std::move(s));
+  }
+
+  // The filter publishes the cloud in base_link, without floor tilt.
+  void see(const Cloud & msg)
+  {
+    Sighting s{rclcpp::Time(msg.header.stamp), msg.header.frame_id, {}};
+    s.scan.surface = true;
+    try {
+      sensor_msgs::PointCloud2ConstIterator<float> x(msg, "x"), y(msg, "y"), z(msg, "z");
+      for (; x != x.end(); ++x, ++y, ++z) {
+        // The heights that also count for the costmap.
+        if (*z >= .25 && *z <= 1.5 && std::hypot(*x, *y) < 1.5) {
+          s.scan.points.push_back({*x, *y});
+        }
+      }
+    } catch (const std::runtime_error &) {
+      return;
+    }
+    remember(std::move(s));
+  }
+
+  // Edge near the goal, from measurements not older than sighting_time or since.
+  std::optional<Edge> measureEdge(Pose goal, double since = 0)
+  {
+    const double t = now().seconds();
+    std::erase_if(sightings_, [&](const auto & s) {return s.stamp.seconds() < t - 2 * sighting_time;});
+    std::vector<EdgeScan> scans;
+    const auto & frame = odom_->header.frame_id;
+    for (auto & s : sightings_) {
+      if (s.stamp.seconds() < std::max(since, t - sighting_time)) {continue;}
+      if (!s.placed) {
+        geometry_msgs::msg::Transform tf;
+        try {
+          tf = map_->getTfBuffer()->lookupTransform(frame, s.frame, s.stamp).transform;
+        } catch (const tf2::TransformException &) {
+          continue;  // Too new. Try again in the next cycle.
+        }
+        const double yaw = tf2::getYaw(tf.rotation), c = std::cos(yaw), n = std::sin(yaw);
+        for (auto & p : s.scan.points) {
+          p = {tf.translation.x + c * p.x - n * p.y, tf.translation.y + n * p.x + c * p.y};
+        }
+        s.placed = true;
+      }
+      scans.push_back(s.scan);
+    }
+    return findEdge(scans, goal, edge_params_);
+  }
+
+  static Pose inverse(Pose p)
+  {
+    const double c = std::cos(p.yaw), s = std::sin(p.yaw);
+    return {-c * p.x - s * p.y, s * p.x - c * p.y, -p.yaw};
+  }
+
+  static Pose fromMsg(const geometry_msgs::msg::Pose & p)
+  {
+    return {p.position.x, p.position.y, tf2::getYaw(p.orientation)};
+  }
+
+  // Heading correction in degrees, and why docking is impossible.
+  std::string checkAngle(const Edge & edge, double & degrees) const
+  {
+    degrees = angle(edge.yaw - dock_pose_.yaw) * 180 / fit::pi;
+    // One degree for measurement errors.
+    if (std::abs(degrees) <= max_dock_angle_ + 1) {return "";}
+    return "the edge is " + std::to_string(int(std::round(std::abs(degrees)))) +
+           " degrees off the goal heading, allowed are " +
+           std::to_string(int(std::round(max_dock_angle_)));
+  }
+
+  void dockStart(const DockStart::Request & req, DockStart::Response & res)
+  {
+    readDockParameters();
+    if (!active_ || !odom_ || dock_goal_) {
+      res.error_message = "not ready to dock";
+      return;
+    }
+    Pose from_goal, robot;
+    try {
+      from_goal = transform(odom_->header.frame_id, req.goal.header.frame_id);
+      robot = odomPose();
+    } catch (const tf2::TransformException & ex) {
+      res.error_message = ex.what();
+      return;
+    }
+    dock_pose_ = compose(from_goal, fromMsg(req.goal.pose));
+    const auto edge = measureEdge(dock_pose_);
+    res.success = true;
+    res.start_pose = req.goal;
+    if (!edge || std::abs(edge->distance({dock_pose_.x, dock_pose_.y}) - edge_params_.front) >
+      edge_range_)
+    {
+      RCLCPP_WARN(get_logger(), "No edge at the docking goal");
+      return;
+    }
+    res.edge_found = true;
+    double degrees;
+    res.error_message = checkAngle(*edge, degrees);
+    if (!res.error_message.empty()) {
+      res.success = false;
+      RCLCPP_ERROR(get_logger(), "Cannot dock: %s", res.error_message.c_str());
+      return;
+    }
+    const Pose start = dockPose(*edge, dock_pose_, edge_params_.front, approach_);
+    res.at_start = fit::distance(start, robot) < .02 &&
+      std::abs(angle(start.yaw - robot.yaw)) < 2 * fit::pi / 180;
+    const Pose out = compose(inverse(from_goal), start);
+    res.start_pose.pose.position.x = out.x;
+    res.start_pose.pose.position.y = out.y;
+    res.start_pose.pose.orientation.x = res.start_pose.pose.orientation.y = 0;
+    res.start_pose.pose.orientation.z = std::sin(out.yaw / 2);
+    res.start_pose.pose.orientation.w = std::cos(out.yaw / 2);
+    RCLCPP_INFO(get_logger(), "Edge found, heading corrected by %.1f deg", degrees);
+  }
+
+  void acceptDock(std::shared_ptr<DockGoal> goal)
+  {
+    dock_goal_ = goal;
+    accepted_ = last_cycle_ = last_fresh_ = now().seconds();
+    stop_reason_.clear();
+    held_since_ = rested_since_ = 0;
+    undock_cmd_ = {0, 0};
+    undock_time_ = 0;
+    snapshot_.reset();
+    docking_.reset();
+    readDockParameters();
+    const auto & request = *goal->get_goal();
+    if (!readParameters() || !odom_ || !std::isfinite(request.gap) || request.gap < 0) {
+      finishDock(Dock::Result::UNKNOWN, "invalid request, parameters or odometry");
+      return;
+    }
+    try {
+      const Pose robot = odomPose();
+      if (request.undock) {
+        dock_pose_ = robot;
+        const bool docked = docked_ && fit::distance(*docked_, robot) < .05;
+        docked_.reset();
+        if (!docked) {finishDock(Dock::Result::NONE, "not docked");}
+        return;
+      }
+      dock_pose_ = compose(transform(odom_->header.frame_id, request.pose.header.frame_id),
+        fromMsg(request.pose.pose));
+    } catch (const tf2::TransformException & ex) {
+      finishDock(Dock::Result::UNKNOWN, ex.what());
+      return;
+    }
+    docked_.reset();
+    std::vector<Point> outline;
+    edge_params_.front = -INFINITY;
+    // The padded footprint is the real outline of the robot.
+    for (const auto & p : map_->getRobotFootprint()) {
+      outline.push_back({p.x, p.y});
+      edge_params_.front = std::max(edge_params_.front, p.x);
+    }
+    docking_.emplace(dock_params_, std::move(outline), request.gap);
+  }
+
+  void finishDock(uint16_t code, const std::string & reason, bool stop = true)
+  {
+    if (stop && !paused_) {send({0, 0});} else {history_.clear();}
+    auto result = std::make_shared<Dock::Result>();
+    result->error_code = code;
+    result->error_msg = code ? reason : "";
+    if (docking_ && docking_->edge() && odom_) {
+      try {
+        const Pose robot = odomPose();
+        result->final_gap = docking_->distance(robot);
+        // Also after a failure: this close, the planner needs the robot to back up.
+        if (result->final_gap < undock_distance_) {docked_ = robot;}
+      } catch (const tf2::TransformException &) {
+      }
+    }
+    if (dock_goal_->is_canceling()) {
+      dock_goal_->canceled(result);
+    } else if (code) {
+      dock_goal_->abort(result);
+    } else {
+      dock_goal_->succeed(result);
+    }
+    stop_reason_ = reason;
+    RCLCPP_INFO(get_logger(), "DockAtEdge ended: %s, gap %.1f mm", reason.c_str(),
+      1000 * result->final_gap);
+    dock_goal_.reset();
+    docking_.reset();
+    snapshot_.reset();
+    held_since_ = 0;
+  }
+
+  const char * holdDock(const std::string & reason, const char * state)
+  {
+    const double t = now().seconds();
+    if (!held_since_) {held_since_ = t;}
+    stop_reason_ = limiter_ = reason;
+    if (docking_) {docking_->stop();}
+    undock_cmd_ = {0, 0};
+    send({0, 0});
+    if (t - held_since_ > patience_) {finishDock(Dock::Result::UNKNOWN, reason);}
+    return state;
+  }
+
+  // Something new under the robot on the way. to: how far it moves or turns.
+  bool dockBlocked(
+    Pose pose, double travel, double turn, nav2_costmap_2d::Costmap2D & map, Pose frame)
+  {
+    const auto footprint = map_->getUnpaddedRobotFootprint();
+    FootprintCheck body(map, footprint, frame);
+    const Pose to_odom = inverse(frame);
+    const auto cells = [&](Pose p) -> size_t {
+        body.contacts.clear();
+        if (!body(p)) {return 0;}
+        const auto & contact = body.contacts.back();
+        if (contact.lethal.empty() && contact.unknown.empty()) {return SIZE_MAX;}
+        size_t count = contact.unknown.size();
+        for (const auto & cell : contact.lethal) {
+          const Pose at = compose(to_odom, {cell.x, cell.y, 0});
+          // The target itself, a bit blurred by the voxels.
+          if (docking_ && docking_->edge() && docking_->edge()->distance({at.x, at.y}) < .04) {
+            continue;
+          }
+          ++count;
+        }
+        return count;
+      };
+    const size_t now_below = cells(pose);
+    if (now_below == SIZE_MAX) {return true;}
+    const int n = std::ceil(std::max(std::abs(travel) / .01, std::abs(turn) / .05));
+    for (int i = 1; i <= n; ++i) {
+      const double s = travel * i / n;
+      if (cells({pose.x + s * std::cos(pose.yaw), pose.y + s * std::sin(pose.yaw),
+          pose.yaw + turn * i / n}) > now_below) {return true;}
+    }
+    return false;
+  }
+
+  const char * dockCycle(Diagnostics & msg)
+  {
+    if (dock_goal_->is_canceling()) {
+      finishDock(Dock::Result::NONE, "cancel");
+      return "Canceled";
+    }
+    const double t = now().seconds();
+    const double dt = std::clamp(t - last_cycle_, .5 * params_.period, 2 * params_.period);
+    last_cycle_ = t;
+    if (paused_) {
+      const auto last = docking_ ? docking_->last() : undock_cmd_;
+      if (docking_) {docking_->stop();}
+      undock_cmd_ = {0, 0};
+      if (last.v || last.w) {send({0, 0});}
+      last_fresh_ = t;
+      return "Paused";
+    }
+    const double age = t - rclcpp::Time(odom_->header.stamp).seconds();
+    msg.pose_age = age;
+    if (age > timeout_) {return holdDock("stale odometry", "Stale odometry");}
+    const bool frozen = docking_ && docking_->frozen();
+    if (map_->currentForControl(refresh_)) {last_fresh_ = t;}
+    msg.costmap_stale_time = t - last_fresh_;
+    // The snapshot replaces the costmap.
+    if (!frozen && t - last_fresh_ > stale_grace_) {
+      return holdDock("stale costmap", "Stale costmap");
+    }
+    Pose measured, local;
+    try {
+      measured = odomPose();
+      local = transform(map_->getGlobalFrameID(), odom_->header.frame_id);
+    } catch (const tf2::TransformException & ex) {
+      return holdDock(ex.what(), "Transform unavailable");
+    }
+    held_since_ = 0;
+    const auto last = docking_ ? docking_->last() : undock_cmd_;
+    const auto & twist = odom_->twist.twist;
+    const bool rest = !last.v && !last.w &&
+      ref::wheelPeak(twist.linear.x, twist.angular.z, params_.wheel_distance) < 1e-3 &&
+      t - last_motion_ > params_.latency + age;
+    if (!rest) {
+      rested_since_ = 0;
+    } else if (!rested_since_) {
+      rested_since_ = t;
+    }
+    const Pose pose = rest ? measured : history_.predict(measured, t - age - params_.latency, t);
+    auto feedback = std::make_shared<Dock::Feedback>();
+    if (!docking_) {return undock(msg, pose, dt, local, feedback);}
+
+    using Phase = DockTracker::Phase;
+    const auto phase = docking_->phase();
+    std::optional<Edge> seen;
+    if (!frozen) {
+      seen = measureEdge(dock_pose_, phase == Phase::Look ? rested_since_ : 0);
+      if (seen && std::abs(seen->distance({dock_pose_.x, dock_pose_.y}) - edge_params_.front) >
+        edge_range_) {seen.reset();}
+      double degrees;
+      const auto error = seen && phase == Phase::Look ? checkAngle(*seen, degrees) : "";
+      if (!error.empty() && t - rested_since_ > dock_params_.look_time) {
+        finishDock(Dock::Result::WRONG_ANGLE, error);
+        return "Failed";
+      }
+    }
+    bool blocked = false;
+    if (docking_->edge() && phase != Phase::Look && phase != Phase::Stop) {
+      const double left = std::max(0., docking_->distance(pose) - dock_goal_->get_goal()->gap);
+      const double travel = phase == Phase::Turn ? 0 : std::min(left, .10);
+      const double turn = phase == Phase::Turn ? angle(docking_->edge()->yaw - pose.yaw) : 0;
+      if (snapshot_) {
+        blocked = dockBlocked(pose, travel, turn, *snapshot_, snapshot_frame_);
+      } else {
+        auto & map = *map_->getCostmap();
+        std::lock_guard lock(*map.getMutex());
+        blocked = dockBlocked(pose, travel, turn, map, local);
+      }
+    }
+    const auto cmd = docking_->step(pose, rest, dt, seen, blocked);
+    if (docking_->frozen() && !snapshot_) {
+      auto & map = *map_->getCostmap();
+      std::lock_guard lock(*map.getMutex());
+      snapshot_ = std::make_unique<nav2_costmap_2d::Costmap2D>(map);
+      snapshot_frame_ = local;
+      RCLCPP_INFO(get_logger(), "%.1f mm to the edge, continuing without new measurements",
+        1000 * docking_->distance(pose));
+    }
+    if (docking_->phase() == Phase::Failed) {
+      const auto error = docking_->error();
+      finishDock(error == DockTracker::Error::NoEdge ? Dock::Result::NO_EDGE :
+        error == DockTracker::Error::Blocked ? Dock::Result::BLOCKED : Dock::Result::STUCK,
+        docking_->reason());
+      return "Failed";
+    }
+    if (docking_->phase() == Phase::Done) {
+      finishDock(Dock::Result::NONE, "docked");
+      return "Docked";
+    }
+    send(cmd);
+    msg.linear_velocity = cmd.v;
+    msg.angular_velocity = cmd.w;
+    if (docking_->edge()) {
+      feedback->remaining = msg.remaining =
+        docking_->distance(pose) - dock_goal_->get_goal()->gap;
+      msg.heading_error = angle(pose.yaw - docking_->edge()->yaw);
+    }
+    dock_goal_->publish_feedback(feedback);
+    limiter_ = blocked ? "obstacle" : "path";
+    return blocked ? "Blocked" : phase == Phase::Look ? "Measuring edge" :
+           phase == Phase::Turn ? "Turning" : "Docking";
+  }
+
+  // Straight back from the start pose, holding its heading.
+  const char * undock(
+    Diagnostics & msg, Pose pose, double dt, Pose local, std::shared_ptr<Dock::Feedback> feedback)
+  {
+    const double left = undock_distance_ - fit::distance(pose, dock_pose_);
+    undock_time_ += dt;
+    if (left <= dock_params_.speed * dt / 2) {
+      finishDock(Dock::Result::NONE, "undocked");
+      return "Undocked";
+    }
+    if (undock_time_ > undock_distance_ / dock_params_.speed + 5) {
+      finishDock(Dock::Result::STUCK, "did not get away from the edge");
+      return "Failed";
+    }
+    bool blocked;
+    {
+      auto & map = *map_->getCostmap();
+      std::lock_guard lock(*map.getMutex());
+      blocked = dockBlocked(pose, -std::min(left, .05), 0, map, local);
+    }
+    if (blocked) {
+      finishDock(Dock::Result::BLOCKED, "obstacle behind the robot");
+      return "Failed";
+    }
+    const double v = std::min(dock_params_.speed,
+        std::abs(undock_cmd_.v) + dock_params_.acceleration * dt);
+    undock_cmd_ = {-v, std::clamp(2 * angle(dock_pose_.yaw - pose.yaw), -.2, .2)};
+    send(undock_cmd_);
+    msg.linear_velocity = undock_cmd_.v;
+    msg.angular_velocity = undock_cmd_.w;
+    feedback->remaining = msg.remaining = left;
+    dock_goal_->publish_feedback(feedback);
+    return "Undocking";
   }
 };
 }  // namespace arips_controller

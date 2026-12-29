@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(arips_controller)
 set(CMAKE_CXX_STANDARD 20)
-foreach(dep arips_base_msgs nav2_msgs nav2_ros_common rclcpp_action tf2_geometry_msgs ament_cmake arips_controller_msgs nav2_costmap_2d nav2_core pluginlib rcl_interfaces rclcpp rviz_common std_msgs std_srvs geometry_msgs nav_msgs sensor_msgs visualization_msgs)
+foreach(dep arips_action_msgs arips_base_msgs nav2_msgs nav2_ros_common rclcpp_action tf2_geometry_msgs ament_cmake arips_controller_msgs nav2_costmap_2d nav2_core pluginlib rcl_interfaces rclcpp rviz_common std_msgs std_srvs geometry_msgs nav_msgs sensor_msgs visualization_msgs)
   find_package(${dep} REQUIRED)
 endforeach()
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
@@ -21,7 +21,7 @@ target_link_libraries(tracking_controller PRIVATE nav2_costmap_2d::nav2_costmap_
   # their deleters loaded through the costmap node destructor.
   "-Wl,--push-state,--no-as-needed" nav2_costmap_2d::layers "-Wl,--pop-state"
   nav2_ros_common::nav2_ros_common rclcpp_action::rclcpp_action tf2_geometry_msgs::tf2_geometry_msgs
-  ${visualization_msgs_TARGETS} ${arips_base_msgs_TARGETS} ${arips_controller_msgs_TARGETS}
+  ${visualization_msgs_TARGETS} ${arips_action_msgs_TARGETS} ${arips_base_msgs_TARGETS} ${arips_controller_msgs_TARGETS}
   ${nav2_msgs_TARGETS} ${sensor_msgs_TARGETS} ${std_msgs_TARGETS} ${std_srvs_TARGETS})
 
 add_library(arips_gate_panel SHARED src/panel.cpp)
@@ -38,6 +38,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_arc_preview ${visualization_msgs_TARGETS})
   ament_add_gtest(test_free_goal test/test_free_goal.cpp)
   ament_add_gtest(test_motion test/test_motion.cpp)
+  ament_add_gtest(test_dock_edge test/test_dock_edge.cpp)
   ament_add_gtest(test_path_tracker test/test_path_tracker.cpp)
   ament_add_gtest(test_biarc test/test_biarc.cpp)
   ament_add_gtest(test_segment_queue test/test_segment_queue.cpp)

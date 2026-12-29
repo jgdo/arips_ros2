@@ -10,11 +10,13 @@ find_package(rosidl_default_generators REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
     "action/CrossDoorStep.action"
+    "action/DockAtEdge.action"
     "action/DriveAroundPivot.action"
     "action/DriveForward.action"
     "action/MoveArm.action"
     "action/GrabDoorHandle.action"
     "action/RetreatFromPivot.action"
+    "srv/GetDockStartPose.srv"
     "srv/GetDoorGraspingApproachPose.srv"
     "srv/GetDoorGraspingApproachPoseByIndex.srv"
     "srv/GetDoorState.srv"

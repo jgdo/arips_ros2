@@ -624,6 +624,7 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /clicked_point
     - Class: arips_navigation_rviz/NavigateToPoseTool
+    - Class: arips_navigation_rviz/DockAtPoseTool
     - Class: arips_semantic_map_rviz/AddDoorTool
     - Class: arips_semantic_map_rviz/AddDoorTool
     - Class: arips_semantic_map_rviz/AddDoorTool

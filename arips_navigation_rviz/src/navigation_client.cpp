@@ -59,14 +59,17 @@ bool NavigationClient::running() const
   return waiting_goal_ || goal_request_ != 0 || !active_.empty() || !canceling_.empty();
 }
 
-void NavigationClient::sendGoal(const geometry_msgs::msg::PoseStamped & pose)
+void NavigationClient::sendGoal(
+  const geometry_msgs::msg::PoseStamped & pose, const std::string & behavior_tree)
 {
   error_.clear();
   if (!client_->action_server_is_ready()) {
     setError("Goal not sent: Nav2 is not available");
     return;
   }
-  waiting_goal_ = pose;
+  waiting_goal_.emplace();
+  waiting_goal_->pose = pose;
+  waiting_goal_->behavior_tree = behavior_tree;
   waiting_deadline_ = Clock::now() + timeout_;
   cancel_wanted_ = true;
   advance();
@@ -122,8 +125,7 @@ void NavigationClient::requestCancel()
 
 void NavigationClient::requestGoal()
 {
-  NavigateToPose::Goal goal;
-  goal.pose = *waiting_goal_;
+  const NavigateToPose::Goal goal = *waiting_goal_;
   waiting_goal_.reset();
   goal_request_ = ++last_request_;
   request_deadline_ = Clock::now() + timeout_;

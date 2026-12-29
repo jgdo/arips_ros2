@@ -44,8 +44,9 @@ public:
   /// Handle the received answers and messages. Call it regularly.
   void spinSome();
 
-  /// Cancel everything, then drive to the pose.
-  void sendGoal(const geometry_msgs::msg::PoseStamped & pose);
+  /// Cancel everything, then drive to the pose. An empty behavior tree is the default one.
+  void sendGoal(
+    const geometry_msgs::msg::PoseStamped & pose, const std::string & behavior_tree = "");
 
   /// Cancel all goals and drop the one that waits to be sent.
   void cancel();
@@ -81,7 +82,7 @@ private:
   bool available_{false};
   std::string error_;
 
-  std::optional<geometry_msgs::msg::PoseStamped> waiting_goal_;
+  std::optional<NavigateToPose::Goal> waiting_goal_;
   Clock::time_point waiting_deadline_;
   bool cancel_wanted_{false};
 

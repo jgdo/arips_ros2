@@ -47,9 +47,23 @@ void NavigateToPoseTool::onPoseSet(double x, double y, double theta)
   goal.pose.position.y = y;
   goal.pose.orientation = orientationAroundZAxis(theta);
   logPose("goal", goal.pose.position, goal.pose.orientation, theta, goal.header.frame_id);
-  client_->sendGoal(goal);
+  client_->sendGoal(goal, behavior_tree_);
+}
+
+DockAtPoseTool::DockAtPoseTool()
+{
+  shortcut_key_ = 'b';
+  behavior_tree_ = "NavigateAndDock";
+}
+
+void DockAtPoseTool::onInitialize()
+{
+  NavigateToPoseTool::onInitialize();
+  setName("Dock at pose");
+  setDescription("Cancel the running navigation and dock at the obstacle edge at a pose");
 }
 
 }  // namespace arips_navigation_rviz
 
 PLUGINLIB_EXPORT_CLASS(arips_navigation_rviz::NavigateToPoseTool, rviz_common::Tool)
+PLUGINLIB_EXPORT_CLASS(arips_navigation_rviz::DockAtPoseTool, rviz_common::Tool)

@@ -139,6 +139,41 @@ completely, but must not push into a wall.
 The [unit tests](test/test_path_tracker.cpp) add a base with a 10% wheel
 scale error, which Stage does not simulate.
 
+## Docking at a table
+
+Send a normal `/navigate_to_pose` goal with `behavior_tree: NavigateAndDock`, or use the
+**Dock at pose** tool in RViz. The goal is the wanted pose of `arips_wheel_center` at the edge:
+
+```bash
+ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+    "{behavior_tree: NavigateAndDock, pose: {header: {frame_id: map}, pose: {position: {x: -0.55, y: -0.62}, orientation: {w: 1.0}}}}"
+```
+
+The robot front ends at the edge, perpendicular to it, and may touch it lightly. The goal gives the
+place along the edge, and its heading may be off by up to 20 degrees. Without an edge within 15 cm of
+the robot front at the goal, it drives to the goal normally. The arm must be folded. Send
+the next goal as usual: the main tree first backs away by 20 cm.
+
+The [behavior tree](../arips_launch/behavior_trees/navigate_and_dock.xml) drives to a point 0.30 m
+behind the goal, asks `/get_dock_start_pose` for the exact start in front of the edge and
+runs `/dock_at_edge`. Both belong to the tracking controller, which also reads the parameters
+`DockAtEdge.*` in [nav2.yaml](../arips_launch/params/nav2.yaml) for every goal.
+
+- The [edge](src/dock_edge.hpp) is a line through the nearest lidar and Kinect points, in the odometry
+  frame. The nearer one of the two sensors counts, so a tabletop is found before its legs.
+- From `snapshot_distance` (5 cm) on, the controller uses only the stored edge and costmap, because
+  the sensors lose the obstacle there.
+- There is no contact detection. If the robot does not arrive within 1 s after the expected time, it
+  stops, and fails if more than 2 cm are left.
+- The outline of the base is what docks. It is only 21 cm high, so it reaches below an open
+  tabletop without touching it. The mast then stays 6 cm away from the edge.
+- `FollowPath` and `DockAtEdge` goals are rejected while the other one runs.
+
+To test in Stage, start `tracking.launch.py gui:=false rviz:=false world:=lu_gazebo` afresh for each part of
+[check_docking.py](scripts/check_docking.py): `angles1`, `angles2`, `controls`, `jumps`, `kinect` and
+`kinect_lost`. In Gazebo, [check_docking.py](../arips_gazebo/scripts/check_docking.py) sends goals to the
+whole navigation and measures the true gap at the table of the `lu` world.
+
 ## GeoSegment navigation on the robot (fallback)
 
 With the robot's map, localization, odometry fusion, lidar and GeoSegment

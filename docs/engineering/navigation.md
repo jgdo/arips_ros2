@@ -247,6 +247,26 @@ usable path. With 1 to 3 cm localization jumps, these settings matter
 Jumps of 4 cm exceed the space. Then planning can fail until the estimate improves.
 A map without outdated clutter helps more than any of these settings.
 
+## Docking at an edge
+
+[How to use it](../../arips_controller/README.md#docking-at-a-table).
+
+- **Obstacles vanish from the costmap close to the robot.** The lidar has a minimum range of 0.235 m, which
+  is 2.5 cm before the front. The Kinect filter removes the footprint plus 2 cm, and STVL clears the
+  cells below the footprint. The space in front then seems to grow. Keep `snapshot_distance` above
+  2.5 cm plus the distance driven during `lost_time`.
+- **Fit points, not costmap cells.** Kinect points pass a 3 cm voxel filter and 2.5 cm costmap voxels, and
+  map walls have 5 cm cells. The nearest lidar points are noise, so the fit takes the median of the front
+  of each strip. The nearest Kinect points are the edge of a surface seen from above, on average
+  half a voxel too far (`surface_offset`).
+- **`/wheel_slip` does not detect contact.** Its threshold of 0.075 m/s is above the final speed. The final
+  drive is limited in time instead.
+- **Behavior trees by ID.** `bt_search_directories` lets a goal name a tree such as `NavigateAndDock`.
+  bt_navigator then also loads the other files there, so tree IDs must be unique. Stage has its own
+  `MainTree`, which causes a harmless warning about conflicting files.
+- **Not tested on the robot.** The gap depends there on the mounting of lidar and Kinect. Start with a `gap`
+  of some centimetres in the behavior tree, measure, then reduce it.
+
 ## Localization scan input
 
 slam_toolbox localization reads `scan_filtered_semantic`, not `/dscan`

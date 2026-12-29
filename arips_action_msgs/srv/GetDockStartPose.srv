@@ -1,0 +1,8 @@
+# Look for an obstacle edge at a goal pose and compute where DockAtEdge should start.
+geometry_msgs/PoseStamped goal   # Wanted pose of arips_wheel_center at the edge
+---
+bool success                     # False if the edge is too oblique or cannot be measured now
+string error_message
+bool edge_found                  # False: there is no edge close to the goal
+bool at_start                    # The robot is already close enough to start_pose
+geometry_msgs/PoseStamped start_pose  # Perpendicular to the edge, in the frame of the goal

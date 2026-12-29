@@ -1,0 +1,25 @@
+# Drive the front of the robot against an obstacle edge, for example a table.
+#
+# Goal
+# Wanted pose of arips_wheel_center at the edge. It gives the place along the edge. The robot
+# turns perpendicular to the edge, which may differ from this heading by up to 20 degrees.
+# Ignored when undocking.
+geometry_msgs/PoseStamped pose
+# Distance to keep to the edge [m].
+float64 gap
+# Drive straight back instead. Succeeds at once if the robot is not docked.
+bool undock
+---
+# Result
+uint16 NONE=0
+uint16 UNKNOWN=1
+uint16 NO_EDGE=2          # No clear edge near the pose, or it was lost on the way.
+uint16 WRONG_ANGLE=3      # The edge is not nearly perpendicular to the pose.
+uint16 BLOCKED=4          # Something stands before the edge, or behind the robot.
+uint16 STUCK=5            # The robot did not get there in time.
+uint16 error_code
+string error_msg
+float64 final_gap         # Remaining distance according to the stored edge [m]
+---
+# Feedback
+float64 remaining         # Remaining travel [m]
