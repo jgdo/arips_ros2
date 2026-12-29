@@ -75,6 +75,7 @@ TEST_F(SemanticDoorLayerTest, UpdateBoundsCostsAndResetPreservesDoors)
   EXPECT_TRUE(layer->isEnabled());
 
   // Door from (0.525, 1.025) to (1.025, 1.025) -> cells (10, 20) .. (20, 20).
+  // The line is 0.1 m longer at both ends -> cells (8, 20) .. (22, 20).
   layer->setSemanticMap(make_single_door_map("map", 0.525, 1.025, 1.025, 1.025));
 
   double min_x = 1e30, min_y = 1e30, max_x = -1e30, max_y = -1e30;
@@ -86,10 +87,12 @@ TEST_F(SemanticDoorLayerTest, UpdateBoundsCostsAndResetPreservesDoors)
 
   auto * master = layered_costmap.getCostmap();
   layer->updateCosts(*master, 0, 0, 40, 40);
-  for (unsigned int mx = 10; mx <= 20; ++mx) {
+  for (unsigned int mx = 8; mx <= 22; ++mx) {
     EXPECT_EQ(master->getCost(mx, 20), nav2_costmap_2d::LETHAL_OBSTACLE);
   }
   EXPECT_EQ(master->getCost(10, 19), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(master->getCost(7, 20), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(master->getCost(23, 20), nav2_costmap_2d::FREE_SPACE);
 
   // Simulate ClearEntireCostmap: clear master grid and call layer->reset().
   master->resetMap(0, 0, 40, 40);
@@ -104,7 +107,7 @@ TEST_F(SemanticDoorLayerTest, UpdateBoundsCostsAndResetPreservesDoors)
   layer->updateCosts(*master, 0, 0, 40, 40);
 
   // Doors must still be lethal after reset()!
-  for (unsigned int mx = 10; mx <= 20; ++mx) {
+  for (unsigned int mx = 8; mx <= 22; ++mx) {
     EXPECT_EQ(master->getCost(mx, 20), nav2_costmap_2d::LETHAL_OBSTACLE);
   }
 }
@@ -131,7 +134,8 @@ TEST_F(SemanticDoorLayerTest, TransformsDoorsFromMapToOdomRollingWindow)
 
   // Door in map frame: (-1.0, 0.525) -> (-0.5, 0.525)
   // In odom frame: (0.0, 0.025) -> (0.5, 0.025)
-  // In costmap cells (origin -1.5, -1.5, res 0.05): x in [30..40], y = 30.
+  // In costmap cells (origin -1.5, -1.5, res 0.05): x in [30..40], y = 30,
+  // and x in [28..42] with the extension of 0.1 m at both ends.
   layer->setSemanticMap(make_single_door_map("map", -1.0 + 0.025, 0.525, -0.5 + 0.025, 0.525));
 
   double min_x = 1e30, min_y = 1e30, max_x = -1e30, max_y = -1e30;
@@ -140,11 +144,11 @@ TEST_F(SemanticDoorLayerTest, TransformsDoorsFromMapToOdomRollingWindow)
   auto * master = layered_costmap.getCostmap();
   layer->updateCosts(*master, 0, 0, 60, 60);
 
-  for (unsigned int mx = 30; mx <= 40; ++mx) {
+  for (unsigned int mx = 28; mx <= 42; ++mx) {
     EXPECT_EQ(master->getCost(mx, 30), nav2_costmap_2d::LETHAL_OBSTACLE);
   }
-  EXPECT_EQ(master->getCost(29, 30), nav2_costmap_2d::FREE_SPACE);
-  EXPECT_EQ(master->getCost(41, 30), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(master->getCost(27, 30), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(master->getCost(43, 30), nav2_costmap_2d::FREE_SPACE);
 }
 
 TEST_F(SemanticDoorLayerTest, MissingTransformHandledGracefully)

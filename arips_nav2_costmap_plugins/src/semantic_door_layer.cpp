@@ -36,6 +36,8 @@ void SemanticDoorLayer::onInitialize()
     getFullName("transform_tolerance"), 0.5);
   door_thickness_ = node->declare_or_get_parameter(
     getFullName("door_thickness"), 0.0);
+  door_line_extension_ = node->declare_or_get_parameter(
+    getFullName("door_line_extension"), 0.1);
 
   const std::string resolved_topic = joinWithParentNamespace(semantic_map_topic_);
 
@@ -54,12 +56,13 @@ void SemanticDoorLayer::onInitialize()
   RCLCPP_INFO(
     logger_,
     "SemanticDoorLayer '%s' initialized (enabled=%s, topic='%s', transform_tolerance=%.3f, "
-    "door_thickness=%.3f)",
+    "door_thickness=%.3f, door_line_extension=%.3f)",
     name_.c_str(),
     enabled_ ? "true" : "false",
     resolved_topic.c_str(),
     transform_tolerance_,
-    door_thickness_);
+    door_thickness_,
+    door_line_extension_);
 }
 
 void SemanticDoorLayer::semanticMapCallback(
@@ -194,6 +197,16 @@ void SemanticDoorLayer::updateBounds(
       seg.y0 = p0_out.y;
       seg.x1 = p1_out.x;
       seg.y1 = p1_out.y;
+    }
+
+    const double length = std::hypot(seg.x1 - seg.x0, seg.y1 - seg.y0);
+    if (length > 0.0) {
+      const double dx = door_line_extension_ * (seg.x1 - seg.x0) / length;
+      const double dy = door_line_extension_ * (seg.y1 - seg.y0) / length;
+      seg.x0 -= dx;
+      seg.y0 -= dy;
+      seg.x1 += dx;
+      seg.y1 += dy;
     }
 
     transformed_doors_.push_back(seg);

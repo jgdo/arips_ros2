@@ -174,8 +174,9 @@ def test_route_graph_markers_use_green_spheres_and_lines():
     assert edge_marker.color.g == 1.0
     assert edge_marker.color.r == 0.0
     assert edge_marker.color.b == 0.0
-    assert all(point.z == 0.0 for point in node_marker.points)
-    assert all(point.z == 0.0 for point in edge_marker.points)
+    # Slightly above the map, so that RViz shows them
+    assert all(point.z == 0.005 for point in node_marker.points)
+    assert all(point.z == 0.01 for point in edge_marker.points)
 
 
 def test_compute_approach_points_rejects_negative_distance():

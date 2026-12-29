@@ -144,6 +144,20 @@ def _bresenham_cells(
             y0 += step_y
 
 
+def extend_line(
+    start: Tuple[float, float], end: Tuple[float, float], extension: float
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Lengthen a line by extension at both ends."""
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    length = math.hypot(dx, dy)
+    if length == 0.0:
+        return start, end
+    dx *= extension / length
+    dy *= extension / length
+    return (start[0] - dx, start[1] - dy), (end[0] + dx, end[1] + dy)
+
+
 def rasterize_line(
     occupancy: np.ndarray,
     start: Tuple[float, float],
@@ -281,6 +295,7 @@ class RouteGraphGenerator(Node):
         self.declare_parameter('marker_height', 0.002)
         self.declare_parameter('door_approach_distance', 0.5)
         self.declare_parameter('door_edge_cost', 3.0)
+        self.declare_parameter('door_line_extension', 0.1)
         self.declare_parameter('geojson_path', '/tmp/arips_route_graph.geojson')
         self.declare_parameter(
             'route_graph_marker_topic', '/route_graph_markers'
@@ -306,6 +321,9 @@ class RouteGraphGenerator(Node):
         )
         self._door_edge_cost = float(
             self.get_parameter('door_edge_cost').value
+        )
+        self._door_line_extension = float(
+            self.get_parameter('door_line_extension').value
         )
         self._geojson_path = str(self.get_parameter('geojson_path').value)
         self._route_graph_node_diameter = float(
@@ -427,7 +445,10 @@ class RouteGraphGenerator(Node):
                 end = world_to_grid_coordinates(
                     self._grid_map, door.extent.x, door.extent.y
                 )
-                rasterize_line(occupancy, start, end)
+                extension = (
+                    self._door_line_extension / self._grid_map.info.resolution
+                )
+                rasterize_line(occupancy, *extend_line(start, end, extension))
 
         self._publish_corrected_map(occupancy)
         labels = segment_free_space(occupancy, self._minimum_segment_size)

@@ -538,6 +538,14 @@ class TrackingCheck(JumpCheck):
             data[j-2:j+3, i-2:i+3] = 100
         old.data = data.ravel().tolist()
         start, goal = (-2.1, 3.4, 0.), (.5, 3.4, 0.)
+
+        def driven(label):
+            trace = self.report(label, self.send([goal]), goal)
+            return np.array([(m.pose.pose.position.x, m.pose.pose.position.y) for _, m in trace])
+        # The planner prefers the middle of the corridor, so compare with a drive without the box.
+        self.place(start)
+        free = driven('no box')
+        free = free[np.argsort(free[:, 0])]
         self.place(start)
         # Same rate as the periodic map updates of the localization.
         self.node.create_timer(1., lambda: publisher.publish(old))
@@ -550,8 +558,8 @@ class TrackingCheck(JumpCheck):
         print(f'cleared {(max(self.truth) - begin) * 1e-9:.1f} s after the hidden box appeared',
               flush=True)
         self.plans.clear()
-        trace = self.report('outdated box', self.send([goal]), goal)
-        aside = max(abs(m.pose.pose.position.y - 3.4) for _, m in trace)
+        trace = driven('outdated box')
+        aside = np.abs(trace[:, 1] - np.interp(trace[:, 0], *free.T)).max()
         self.show(*places[1], .06)
         hidden = self.marked('global_costmap', True)
         print(f'largest sidestep {1000*aside:.0f} mm, {len(self.plans)} plans, '

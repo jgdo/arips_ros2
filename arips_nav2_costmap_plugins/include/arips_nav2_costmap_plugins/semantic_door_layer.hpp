@@ -63,6 +63,7 @@ private:
   std::string semantic_map_topic_{"/semantic_map"};
   double transform_tolerance_{0.5};
   double door_thickness_{0.0};
+  double door_line_extension_{0.1};  // Added at both ends, closes gaps between door and wall.
 
   nav2::Subscription<arips_semantic_map_msgs::msg::SemanticMap>::SharedPtr semantic_map_sub_;
 

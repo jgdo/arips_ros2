@@ -146,6 +146,7 @@ local_costmap:
         semantic_map_topic: /semantic_map
         transform_tolerance: 0.5
         door_thickness: 0.0
+        door_line_extension: 0.1  # At both ends; same as in route_graph.yaml.
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         inflation_radius: 0.35
@@ -222,6 +223,7 @@ global_costmap:
         semantic_map_topic: /semantic_map
         transform_tolerance: 0.5
         door_thickness: 0.0
+        door_line_extension: 0.1  # At both ends; same as in route_graph.yaml.
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         inflation_radius: 0.7

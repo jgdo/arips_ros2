@@ -203,6 +203,12 @@ is Nav2's obstacle layer plus removal of static map obstacles the lidar sees
 through. It must follow the static layer directly. Layers after it, such as
 STVL and the semantic doors, cannot be cleared by it.
 
+The line of a semantic door is drawn 10 cm longer at both ends (`door_line_extension` in `nav2.yaml` for the
+costmaps and in `route_graph.yaml` for the route graph; keep them equal). A door line that ends one or two
+cells short of the wall otherwise leaves a free path beside it. The route graph then sees both rooms as one,
+plans a route without the door action, and the planner fails at the closed door with error 208.
+`route_graph_generator` logs the number of segments; "1 segments" is the sign of such a gap.
+
 Do not use the stock `combination_method: 0` instead. Without
 `track_unknown_space` it replaces the whole map with free space. With it, the
 [footprint check](../../arips_controller/src/collision.hpp) treats unknown map

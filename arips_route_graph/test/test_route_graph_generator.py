@@ -1,6 +1,7 @@
 import math
 
 from arips_route_graph.route_graph_generator import (
+    extend_line,
     make_segmentation_marker,
     occupancy_array,
     rasterize_line,
@@ -55,6 +56,24 @@ def test_rasterize_line_marks_diagonal_and_clips_outside_map():
     assert occupancy[2, 2] == 100
     assert occupancy[3, 3] == 100
     assert occupancy[:, 4].tolist() == [0, 0, 0, 0]
+
+
+def test_extended_door_line_closes_gaps_to_the_walls():
+    walls = np.zeros((9, 20), dtype=np.int8)
+    walls[4, :5] = walls[4, 15:] = 100
+    start, end = (7.0, 4.0), (12.0, 4.0)  # Two cells short of the walls
+
+    occupancy = walls.copy()
+    rasterize_line(occupancy, start, end)
+    assert segment_free_space(occupancy, 1).max() == 1
+
+    occupancy = walls.copy()
+    rasterize_line(occupancy, *extend_line(start, end, 2.0))
+    assert segment_free_space(occupancy, 1).max() == 2
+
+    assert extend_line((1.0, 1.0), (4.0, 5.0), 5.0) == (
+        pytest.approx((-2.0, -3.0)), pytest.approx((7.0, 9.0)))
+    assert extend_line(start, start, 2.0) == (start, start)
 
 
 def test_segment_free_space_uses_four_connectivity_and_filters_small_regions():
