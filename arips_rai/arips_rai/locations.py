@@ -8,7 +8,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 _UMLAUTS = str.maketrans({'ä': 'ae', 'ö': 'oe', 'ü': 'ue'})
 
 
-def _key(name: str) -> str:
+def name_key(name: str) -> str:
     """Compare names without case, and treat 'Büro' and 'Buero' as equal."""
     return ' '.join(name.casefold().translate(_UMLAUTS).split())
 
@@ -39,7 +39,7 @@ class LocationBook:
 
     def find(self, name: str) -> Location | None:
         for location in self.locations:
-            if _key(name) in (_key(other) for other in location.names):
+            if name_key(name) in (name_key(other) for other in location.names):
                 return location
         return None
 

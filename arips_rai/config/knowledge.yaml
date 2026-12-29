@@ -1,0 +1,17 @@
+# What the robot knows about furniture and objects. For now written by hand for the simulated
+# world. Positions are in the map frame [m]. The first name is the main name, the others are
+# aliases. The agent reads the file when it starts.
+furniture:
+- names: [table, tisch]
+  location: office              # name of a location in the semantic map
+  area: {min: [-0.425, -1.749], max: [0.275, -0.299]}
+  height: 0.75
+objects:
+- names: [green cube, grüner würfel]
+  prompt: green cube            # what the detection searches for, in English
+  furniture: table
+  position: [-0.30, -0.62]      # optional estimate, else the center of the furniture is used
+- names: [screwdriver, schraubenzieher]
+  prompt: red black screwdriver
+  furniture: table
+  position: [-0.30, -0.87]
