@@ -20,13 +20,21 @@ def generate_launch_description():
     workspace = os.path.dirname(os.path.dirname(get_package_prefix('arips_rai')))
     chat_page = importlib.util.find_spec('arips_rai.streamlit_app').origin
     python = LaunchConfiguration('python')
-    sim_time = ['--use-sim-time', LaunchConfiguration('use_sim_time')]
+    options = ['--use-sim-time', LaunchConfiguration('use_sim_time'),
+               '--object-skills', LaunchConfiguration('object_skills'),
+               '--knowledge-file', LaunchConfiguration('knowledge_file')]
     # RAI reads config.toml from the working directory
     config_dir = os.path.join(share, 'config')
 
     return LaunchDescription([
         DeclareLaunchArgument('ui', default_value='streamlit', choices=['streamlit', 'ros']),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('object_skills', default_value='true',
+                              description='Fetch objects, needs the object skill server. '
+                                          'false: only drive to named locations'),
+        DeclareLaunchArgument('knowledge_file',
+                              default_value=os.path.join(share, 'config', 'knowledge.yaml'),
+                              description='Furniture and objects the robot knows'),
         DeclareLaunchArgument('port', default_value='8501', description='Port of the chat page'),
         DeclareLaunchArgument('start_llm', default_value='true',
                               description='Start llama-server, false if it already runs'),
@@ -42,13 +50,13 @@ def generate_launch_description():
             name='llm_server', output='screen'),
         ExecuteProcess(
             condition=LaunchConfigurationEquals('ui', 'ros'),
-            cmd=[python, '-m', 'arips_rai.agent_node', *sim_time],
+            cmd=[python, '-m', 'arips_rai.agent_node', *options],
             cwd=config_dir, name='arips_rai_agent', output='screen'),
         ExecuteProcess(
             condition=LaunchConfigurationEquals('ui', 'streamlit'),
             cmd=[python, '-m', 'streamlit', 'run', '--server.address', '127.0.0.1',
                  '--server.port', LaunchConfiguration('port'), '--server.headless', 'true',
                  '--browser.gatherUsageStats', 'false', '--server.fileWatcherType', 'none',
-                 chat_page, '--', *sim_time],
+                 chat_page, '--', *options],
             cwd=config_dir, name='arips_rai_chat', output='screen'),
     ])

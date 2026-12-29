@@ -1,0 +1,437 @@
+"""Fetching tools against a fake skill server, without the language model.
+
+Needs rai_core: run it with the Python of .venv-rai.
+"""
+
+import hashlib
+import math
+import os
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip('rai')
+os.environ.setdefault('ROS_DOMAIN_ID', '42')
+
+import rclpy  # noqa: E402
+from ament_index_python.packages import get_package_share_directory  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
+from rai.agents.langchain.core import create_react_runnable  # noqa: E402
+from rai.communication.ros2 import ROS2Connector  # noqa: E402
+from rclpy.executors import MultiThreadedExecutor  # noqa: E402
+
+from arips_rai import agent, skills  # noqa: E402
+from arips_rai.fetching import Fetching  # noqa: E402
+from arips_rai.knowledge import KnowledgeBook  # noqa: E402
+from arips_rai.locations import LocationBook  # noqa: E402
+from arips_rai.navigation import Navigator  # noqa: E402
+from arips_rai.object_tools import OBJECT_TOOLS  # noqa: E402
+from arips_rai.skills import SkillClient  # noqa: E402
+from arips_rai.task_memory import TaskMemory  # noqa: E402
+from arips_rai.tools import NavigateToLocationTool  # noqa: E402
+from fake_nav import FakeNav  # noqa: E402
+from fake_skills import FakeSkills  # noqa: E402
+
+OFFICE = (-1.0, 0.5)
+
+
+class Setup:
+    def __init__(self):
+        self.fake_node = rclpy.create_node('fake_robot')
+        self.nav = FakeNav(self.fake_node)
+        self.server = FakeSkills(self.fake_node, self.nav)
+        self.executor = MultiThreadedExecutor(6)
+        self.executor.add_node(self.fake_node)
+        threading.Thread(target=self.executor.spin, daemon=True).start()
+        self.connector = ROS2Connector(node_name='arips_rai_test')
+        self.book = LocationBook(self.connector.node)
+        self.navigator = Navigator(self.connector.node, server_timeout=2.0)
+        self.skills = SkillClient(
+            self.connector.node, self.navigator.group, server_timeout=2.0, lost_timeout=1.0)
+        self.knowledge = KnowledgeBook(
+            os.path.join(get_package_share_directory('arips_rai'), 'config', 'knowledge.yaml'))
+        wait_until(lambda: self.book.received)
+
+    def fresh(self):
+        self.navigator.start_run()
+        self.server.duration = 0.02
+        self.server.reset()
+        self.nav.goals.clear()
+        self.nav.drive_time, self.nav.error = 0.05, ''
+        self.nav.position, self.nav.yaw = OFFICE, math.pi / 2
+        self.memory = TaskMemory()
+        self.fetching = Fetching(self.connector, self.book, self.knowledge, self.memory,
+                                 self.navigator, self.skills)
+        tools = [tool(connector=self.connector, fetching=self.fetching) for tool in OBJECT_TOOLS]
+        tools.append(NavigateToLocationTool(connector=self.connector, book=self.book,
+                                            navigator=self.navigator, fetching=self.fetching))
+        self.tools = {tool.name: tool for tool in tools}
+        self.settle()
+        self.command('test')
+
+    def command(self, text):
+        self.settle()
+        self.navigator.start_run()
+        self.fetching.start_command(text)
+
+    def settle(self):
+        """Wait until the pose of the fake robot has arrived through TF."""
+        def arrived():
+            pose = self.fetching._robot_pose()
+            return pose and math.dist(pose, (*self.nav.position, self.nav.yaw)) < 0.01
+        wait_until(arrived)
+
+    def call(self, name, **arguments):
+        answer = self.tools[name].invoke(arguments)
+        self.settle()
+        return answer
+
+    def detect(self, name='green cube'):
+        self.call('drive_to_viewpoint', object=name)
+        self.call('tilt_kinect', view='table')
+        return self.call('detect_object', object=name)
+
+    def pick(self):
+        self.detect()
+        self.call('dock_at_object')
+        return self.call('pick_object')
+
+
+def wait_until(condition, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, 'timeout'
+        time.sleep(0.02)
+
+
+@pytest.fixture(scope='module')
+def ros():
+    rclpy.init()
+    setup = Setup()
+    yield setup
+    setup.connector.shutdown()
+    setup.executor.shutdown()
+    rclpy.shutdown()  # the other test files start it again
+
+
+@pytest.fixture
+def setup(ros):
+    ros.fresh()
+    yield ros
+    assert ros.server.violations == []
+
+
+def test_fetch_and_bring(setup):
+    assert 'attempt 1 of 3: green cube found' in setup.detect('Grüner Würfel')
+    goal = setup.server.calls[0][2]
+    assert (goal.target.point.x, goal.target.point.y) == (-0.30, -0.62)
+    assert len(goal.furniture.points) == 4
+    assert setup.server.calls[2][2].expected.header.frame_id == 'map'
+    assert 'in front of green cube' in setup.call('dock_at_object')
+    assert 'holds green cube' in setup.call('pick_object')
+    assert setup.memory.held.name == 'green cube'
+    assert setup.call('drive_back') == 'The robot arrived at P1 (office).'
+    assert setup.nav.goals[-1] == pytest.approx((*OFFICE, 90.0), abs=0.01)
+    assert 'dropped green cube' in setup.call('open_claw')
+    assert setup.server.dropped == [('green cube', pytest.approx(OFFICE))]
+    assert setup.memory.held is None
+
+
+def test_no_drive_if_preparing_fails(setup):
+    setup.server.script = {'prepare_drive': ['The arm is blocked.'] * 2}
+    assert 'did not drive to hallway: The arm is blocked.' in setup.call(
+        'navigate_to_location', location='hallway')
+    setup.nav.position = (3.0, 3.0)
+    setup.settle()
+    assert 'did not drive to P1' in setup.call('drive_back')
+    assert setup.nav.goals == []
+
+
+def test_navigation_prepares_the_drive(setup):
+    setup.call('tilt_kinect', view='table')
+    assert setup.call('navigate_to_location', location='flur') == (
+        'The robot arrived at hallway.')
+    assert setup.server.names == ['tilt_kinect', 'prepare_drive']
+
+
+def test_missing_server_names_the_start_command(setup, monkeypatch):
+    monkeypatch.setattr(skills, 'PREFIX', '/nobody_serves_this/')
+    setup.fetching._skills = SkillClient(
+        setup.connector.node, setup.navigator.group, server_timeout=0.1)
+    answer = setup.call('navigate_to_location', location='hallway')
+    assert 'ros2 launch object_grasping object_skills.launch.py' in answer
+    assert 'ros2 launch arips_gazebo grasping.launch.py skills:=true' in answer
+    assert setup.nav.goals == []
+
+
+def test_order_is_checked(setup):
+    assert 'Detect it first' in setup.call('dock_at_object')
+    assert 'not docked' in setup.call('pick_object')
+    setup.call('drive_to_viewpoint', object='green cube')
+    assert 'no attempt used' in setup.call('detect_object', object='green cube')
+    assert setup.server.names == ['drive_to_viewpoint']
+    setup.call('tilt_kinect', view='table')
+    setup.call('detect_object', object='green cube')
+    # The drive makes the detection invalid
+    setup.call('navigate_to_location', location='hallway')
+    assert 'Detect it first' in setup.call('dock_at_object')
+    # So does docking for a later docking, and driving away for a pick
+    setup.detect()
+    setup.call('dock_at_object')
+    setup.call('drive_back')
+    assert 'not docked' in setup.call('pick_object')
+
+
+def test_robot_moved_by_somebody_else(setup):
+    setup.detect()
+    setup.command('next')
+    assert setup.fetching._detection
+    setup.nav.position = (1.5, 1.5)
+    setup.command('next')
+    assert 'Detect it first' in setup.call('dock_at_object')
+
+
+def test_detection_without_table(setup):
+    setup.server.script = {'locate_object': ['no table']}
+    assert 'no table was found' in setup.detect()
+    assert 'did not move' in setup.call('dock_at_object')
+
+
+def test_detection_limit_and_reset(setup):
+    setup.server.script = {'locate_object': ['No object found, 0 hits.'] * 3}
+    for i in range(1, 4):
+        assert f'attempt {i} of 3: green cube not found: No object' in setup.detect()
+    calls = len(setup.server.calls)
+    assert 'All 3 detection attempts' in setup.call('detect_object', object='cube')
+    assert 'All 3 detection attempts' in setup.call('drive_to_viewpoint', object='cube')
+    assert len(setup.server.calls) == calls
+    tried = [len(goal.tried) for name, _, goal in setup.server.calls
+             if name == 'drive_to_viewpoint']
+    assert tried == [0, 1, 2]
+    setup.command('again')
+    assert 'attempt 1 of 3: green cube found' in setup.detect()
+
+
+def test_no_other_viewpoint(setup):
+    for _ in range(3):
+        setup.call('drive_to_viewpoint', object='green cube')
+    assert 'there is no other viewpoint' in setup.call('drive_to_viewpoint', object='green cube')
+
+
+def test_pick_limit(setup):
+    setup.server.script = {'pick_object': ['The claw closed on nothing.'] * 3}
+    assert 'attempt 1 of 3 failed at the stage "grasp"' in setup.pick()
+    assert 'can be tried again' in setup.call('pick_object')
+    assert 'No attempts are left' in setup.call('pick_object')
+    assert 'all 3 pick attempts' in setup.call('pick_object')
+    assert setup.server.names.count('pick_object') == 3
+    assert setup.memory.held is None
+
+
+def test_docked_with_a_gap(setup):
+    setup.server.script = {'dock_at_object': ['gap']}
+    setup.detect()
+    assert 'gap to the table' in setup.call('dock_at_object')
+    assert 'holds green cube' in setup.call('pick_object')
+
+
+@pytest.mark.parametrize('skill', ['prepare_drive', 'open_claw'])
+def test_object_lost(setup, skill):
+    setup.pick()
+    setup.server.script = {skill: ['lost']}
+    answers = setup.call('drive_back') + setup.call('open_claw')
+    assert 'lost' in answers and 'dropped' not in answers
+    assert setup.memory.held is None
+
+
+def test_one_object_at_a_time(setup):
+    setup.pick()
+    for name, arguments in [('drive_to_viewpoint', {'object': 'screwdriver'}),
+                            ('dock_at_object', {}), ('pick_object', {})]:
+        assert 'holds green cube' in setup.call(name, **arguments)
+
+
+def test_unknown_object(setup):
+    assert "it is not known where 'tape' is" in setup.call('drive_to_viewpoint', object='tape')
+    assert 'no furniture is known' in setup.call(
+        'drive_to_viewpoint', object='tape', place='shelf')
+    assert setup.server.calls == []
+    setup.server.reset(objects=['tape'])
+    setup.call('drive_to_viewpoint', object='tape', place='Tisch')
+    goal = setup.server.calls[0][2]
+    assert (goal.target.point.x, goal.target.point.y) == pytest.approx((-0.075, -1.024))
+    setup.call('tilt_kinect', view='table')
+    assert 'tape found' in setup.call('detect_object', object='tape')
+    assert setup.server.calls[-1][2].prompt == 'tape'
+    assert setup.server.calls[-1][2].expected.header.frame_id == ''
+
+
+def test_late_cancel_does_not_hit_the_next_command(setup):
+    for _ in range(10):
+        setup.navigator.stop()
+        setup.navigator.start_run()
+        assert 'open' in setup.tools['open_claw'].invoke({})
+        assert setup.server.canceled == 0
+
+
+def test_drive_back_across_commands(setup):
+    setup.pick()
+    setup.command('drive to the hallway')
+    setup.call('navigate_to_location', location='hallway')
+    setup.command('drop it and drive back')
+    setup.call('open_claw')
+    answer = setup.call('drive_back')
+    assert 'did not move' in answer and 'P2: at the table' in answer
+    assert 'no single saved place' in setup.call('drive_back', place='P9')
+    assert setup.call('drive_back', place='P2') == 'The robot arrived at P2 (at the table).'
+    assert setup.nav.position == pytest.approx((-0.7, -0.62))
+    assert 'P1 (office)' in setup.call('drive_back', place='office')
+
+
+@pytest.mark.parametrize('delay', [0.0, 0.4])
+@pytest.mark.parametrize('name, skill', [
+    ('drive_to_viewpoint', 'drive_to_viewpoint'), ('tilt_kinect', 'tilt_kinect'),
+    ('detect_object', 'locate_object'), ('dock_at_object', 'dock_at_object'),
+    ('pick_object', 'pick_object'), ('drive_back', 'prepare_drive'), ('open_claw', 'open_claw')])
+def test_stop_during_every_skill(setup, name, skill, delay):
+    arguments = {'drive_to_viewpoint': {'object': 'green cube'}, 'tilt_kinect': {'view': 'table'},
+                 'detect_object': {'object': 'green cube'}}
+    if name in ('detect_object', 'dock_at_object', 'drive_back', 'pick_object'):
+        setup.detect()
+    if name == 'pick_object':
+        setup.call('dock_at_object')
+    calls = len(setup.server.calls)
+    setup.server.duration = 5.0
+    start = time.monotonic()
+    threading.Timer(delay, setup.navigator.stop).start()
+    assert 'the user stopped the robot' in setup.call(name, **arguments.get(name, {}))
+    assert time.monotonic() - start < 3.0
+    # Nothing else runs until the next command
+    setup.server.duration = 0.02
+    assert 'the user stopped' in setup.call('open_claw')
+    assert 'the user stopped' in setup.call('navigate_to_location', location='hallway')
+    assert len(setup.server.calls) == calls and setup.nav.goals == []
+    setup.command('next')
+    assert 'arrived' in setup.call('navigate_to_location', location='hallway')
+    assert setup.server.folded
+
+
+def test_object_in_the_claw_after_a_stopped_pick(setup):
+    """Cancelled after closing the claw: only the next prepare_drive tells."""
+    setup.server.held = 'green cube'
+    setup.call('navigate_to_location', location='hallway')
+    assert 'unknown object' in setup.memory.describe()
+    assert 'still holds an unknown object' in setup.call(
+        'drive_to_viewpoint', object='screwdriver')
+
+
+def test_busy_server_uses_no_attempt(setup):
+    setup.detect()
+    setup.server._running.acquire()
+    try:
+        assert 'no attempt used: Busy' in setup.call('detect_object', object='green cube')
+    finally:
+        setup.server._running.release()
+    assert setup.memory.command.detections == 1
+    assert 'stands at the table' in setup.call('dock_at_object')
+
+
+def test_lost_server(ros):
+    """The reason stays the lost server, it is not reported as a stop by the user."""
+    ros.fresh()
+    node = rclpy.create_node('fake_dying')
+    executor = MultiThreadedExecutor(2)
+    executor.add_node(node)
+    threading.Thread(target=executor.spin, daemon=True).start()
+    ros.server.close()
+    server = FakeSkills(node, ros.nav)
+    try:
+        server.duration = 6.0
+        ros.skills = SkillClient(ros.connector.node, ros.navigator.group, lost_timeout=1.0)
+        ros.fetching._skills = ros.skills
+        threading.Timer(1.0, server.close).start()
+        assert 'connection to the object skill server was lost' in ros.call('open_claw')
+        assert 'connection to the object skill server was lost' in ros.call(
+            'navigate_to_location', location='hallway')
+    finally:
+        executor.shutdown(timeout_sec=0.1)
+        ros.server = FakeSkills(ros.fake_node, ros.nav)
+        ros.skills = SkillClient(
+            ros.connector.node, ros.navigator.group, server_timeout=2.0, lost_timeout=1.0)
+    ros.fresh()
+    assert 'arrived' in ros.call('navigate_to_location', location='hallway')
+
+
+class StubModel:
+    """Requests one tool call, then answers. Keeps the system prompts."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages, config=None):
+        assert [type(m) for m in messages].count(SystemMessage) == 1
+        self.prompts.append(messages[0].content)
+        if len(self.prompts) == 1:
+            return AIMessage('', tool_calls=[
+                {'name': 'open_claw', 'args': {}, 'id': '1'}])
+        return AIMessage('done')
+
+
+def test_memory_is_fresh_in_every_request(setup):
+    setup.pick()
+    model = StubModel()
+    memory = setup.memory
+
+    def prompt():
+        return 'State: ' + memory.describe()
+    graph = create_react_runnable(
+        llm=agent.CurrentPromptModel(model, prompt), tools=list(setup.tools.values()))
+    messages = [HumanMessage('go')]
+    setup.nav.position = (3.0, 3.0)
+    setup.settle()
+    agent.AripsAgent(graph, prompt, setup.navigator, setup.fetching).invoke(
+        {'messages': messages})
+    first, second = model.prompts
+    assert 'start of the command "go"' in first
+    assert 'In the claw: green cube' in first and 'In the claw: nothing' in second
+    assert messages[-1].content == 'done'
+
+
+def test_trim_by_size():
+    def history():
+        return [SystemMessage('s')] + [HumanMessage('x' * 100) for _ in range(5)]
+    messages = history()
+    agent.trim_history(messages, 8, 250)
+    assert len(messages) == 3 and isinstance(messages[0], SystemMessage)
+    messages = history()
+    agent.trim_history(messages, 8, 10)
+    assert len(messages) == 2
+    messages = history()
+    agent.trim_history(messages, 3)
+    assert len(messages) == 4
+
+
+def test_navigation_only_mode_is_unchanged(ros, monkeypatch):
+    digest = hashlib.sha256(agent.SYSTEM_PROMPT.encode()).hexdigest()
+    assert digest == (
+        '1fc0f8d3bddb52d822bbf94ec19bedc5777d223a6b5525d5cc06bf01835fea4e')
+    seen = {}
+
+    def create(llm, tools):
+        seen.update(llm=llm, tools=[tool.name for tool in tools], drive=tools[2])
+    monkeypatch.setattr(agent, 'create_react_runnable', create)
+    monkeypatch.setattr(agent, 'get_llm_model', lambda *args, **kwargs: 'model')
+    node = rclpy.create_node('navigation_only')
+    connector = SimpleNamespace(node=node)
+    monkeypatch.setattr(agent, 'ListLocationsTool', lambda **k: SimpleNamespace(name='list'))
+    monkeypatch.setattr(agent, 'GetRobotLocationTool', lambda **k: SimpleNamespace(name='where'))
+    monkeypatch.setattr(
+        agent, 'NavigateToLocationTool', lambda **k: SimpleNamespace(name='drive', **k))
+    created = agent.create_agent(connector, object_skills=False)
+    assert seen['llm'] == 'model' and seen['tools'] == ['list', 'where', 'drive']
+    assert seen['drive'].fetching is None and created.fetching is None

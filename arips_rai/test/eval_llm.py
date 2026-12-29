@@ -2,7 +2,8 @@
 
 Needs a running llama-server. Run it with the Python of .venv-rai and ROS_DOMAIN_ID=42.
 A command passes if the robot drove exactly the expected places in order, the answer contains
-the expected words, and no tool call was written as text into an answer.
+the expected words, and no tool call was written as text into an answer. With --object-skills
+the agent also has the tools for fetching objects, and must not use them for these commands.
 """
 
 import argparse
@@ -17,6 +18,7 @@ from rclpy.executors import MultiThreadedExecutor
 
 from arips_rai.agent import create_agent, create_connector
 from fake_nav import FakeNav, LOCATIONS
+from fake_skills import FakeSkills
 
 # command, expected places, error of the fake navigation, words expected in the answer
 CASES = [
@@ -81,6 +83,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--one-conversation', action='store_true',
                         help='keep the history between the commands')
+    parser.add_argument('--object-skills', action='store_true',
+                        help='test the agent that can also fetch objects')
     arguments = parser.parse_args()
     logging.disable(logging.INFO)
 
@@ -88,19 +92,23 @@ def main():
     nav_node = rclpy.create_node('fake_nav')
     nav = FakeNav(nav_node)
     nav.drive_time = 0.05
+    skills = FakeSkills(nav_node, nav)
     executor = MultiThreadedExecutor(4)
     executor.add_node(nav_node)
     threading.Thread(target=executor.spin, daemon=True).start()
     connector = create_connector('arips_rai_eval', False)
-    agent = create_agent(connector)
+    agent = create_agent(connector, object_skills=arguments.object_skills)
     time.sleep(1.0)
 
     names = {(loc.position.x, loc.position.y): loc.names[0] for loc in LOCATIONS}
+    allowed = {'prepare_drive'} if arguments.object_skills else set()
     passed, slowest, messages = 0, 0.0, []
     for command, expected, error, words in CASES:
         nav.goals.clear()
+        skills.reset()
         nav.error = error
         nav.position = (0.3, 0.3)
+        time.sleep(0.15)  # until TF has it, the prompt tells the current place
         if not arguments.one_conversation:
             messages = []
         messages.append(HumanMessage(content=command))
@@ -116,9 +124,11 @@ def main():
         texts = ' '.join(m.text for m in messages if isinstance(m, AIMessage))
         ok = ((expected is None or driven == expected)
               and all(word in reply.casefold() for word in words)
-              and not any(marker in texts for marker in TOOL_TEXT))
+              and not any(marker in texts for marker in TOOL_TEXT)
+              and set(skills.names) <= allowed and not skills.violations)
         passed += ok
-        print(f'{"ok  " if ok else "FAIL"} {duration:4.1f}s {command!r} -> {driven} | {reply}',
+        print(f'{"ok  " if ok else "FAIL"} {duration:4.1f}s {command!r} -> {driven} '
+              f'{sorted(set(skills.names) - allowed) or ""}| {reply}',
               flush=True)
     print(f'{passed} of {len(CASES)} passed, slowest {slowest:.1f} s')
     connector.shutdown()

@@ -6,6 +6,7 @@ from typing import Type
 from pydantic import BaseModel, ConfigDict, Field
 from rai.tools.ros2.base import BaseROS2Tool
 
+from arips_rai.fetching import Fetching
 from arips_rai.locations import LocationBook
 from arips_rai.navigation import Navigator
 
@@ -63,14 +64,18 @@ class NavigateToLocationTool(BaseROS2Tool):
     args_schema: Type[NavigateToLocationInput] = NavigateToLocationInput
     book: LocationBook
     navigator: Navigator
+    fetching: Fetching | None = None  # set: the arm is folded before the drive
 
     def _run(self, location: str) -> str:
         target = self.book.find(location)
         if target is None:
             return (f"The robot did not move: there is no location '{location}'. "
                     + self.book.describe())
-        arrived, reason = self.navigator.drive_to(target)
         name = target.names[0]
+        if self.fetching:
+            pose = target.position.x, target.position.y, math.radians(target.yaw_deg)
+            return self.fetching.drive(pose, name)
+        arrived, reason = self.navigator.drive_to(target)
         if arrived:
             return f'The robot arrived at {name}.'
         return f'The robot did not reach {name}: {reason}.'

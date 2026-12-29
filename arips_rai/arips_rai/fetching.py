@@ -1,0 +1,317 @@
+"""Steps of fetching an object, each with a text for the language model as result.
+
+The rules that must always hold are checked here and not left to the model: the arm is folded
+before every drive, the steps are in a possible order, and the attempts are limited.
+"""
+
+import math
+from dataclasses import dataclass
+
+from geometry_msgs.msg import Point, Point32, PointStamped, Polygon
+from rai.communication.ros2 import ROS2Connector
+from std_msgs.msg import Header
+
+from arips_rai.knowledge import Furniture, KnowledgeBook
+from arips_rai.locations import LocationBook, name_key
+from arips_rai.navigation import Navigator
+from arips_rai.skills import Outcome, SkillClient
+from arips_rai.task_memory import HeldObject, Pose, TaskMemory, same_pose
+
+MAP = 'map'
+ROBOT = 'arips_wheel_center'
+AT_LOCATION = 0.3  # [m]
+GIVE_UP = ('No attempts are left in this command. Drive back to where the command started, then '
+           'tell the user.')
+TILT_DEG = {'table': -45.0, 'down': -90.0}
+
+
+@dataclass
+class Target:
+    name: str
+    prompt: str
+    expected: tuple[float, float, float] | None
+    furniture: Furniture | None
+
+
+@dataclass
+class Detection:
+    name: str
+    table_found: bool
+
+
+def _point(position) -> PointStamped:
+    x, y, z = position
+    return PointStamped(header=Header(frame_id=MAP), point=Point(x=x, y=y, z=z))
+
+
+class Fetching:
+    def __init__(self, connector: ROS2Connector, book: LocationBook, knowledge: KnowledgeBook,
+                 memory: TaskMemory, navigator: Navigator, skills: SkillClient):
+        self._connector = connector
+        self._book = book
+        self._knowledge = knowledge
+        self.memory = memory
+        self._navigator = navigator
+        self._skills = skills
+        self._target: Target | None = None
+        # Valid until the robot moves
+        self._detection: Detection | None = None
+        self._docked = ''           # name of the object the robot is docked at
+        self._at_viewpoint = False
+        self._pose: Pose | None = None
+        self._kinect = ''           # a key of TILT_DEG if known
+        self._request = ''          # current command of the user
+
+    def start_command(self, text: str) -> None:
+        self._request = text
+        pose = self._robot_pose()
+        if pose is None or self._pose is None or not same_pose(pose, self._pose):
+            self._moved()  # somebody else may have moved the robot
+        self.memory.start_command(text, pose, self._place_name(pose) if pose else '')
+
+    def describe_state(self) -> str:
+        """For the system prompt of every request, without coordinates."""
+        pose = self._robot_pose(timeout=0.5)
+        now = f'The robot is now here: {self._place_name(pose)}.\n' if pose else ''
+        return now + self.memory.describe()
+
+    # Drives
+
+    def drive(self, pose: Pose, name: str) -> str:
+        """Fold the arm, then drive to a pose. name is what the model calls the place."""
+        prepared, note = self._prepare_drive()
+        if not prepared.ok:
+            return f'The robot did not drive to {name}: {prepared.message}.'
+        self._save_place(name)
+        arrived, reason = self._navigator.drive_to_pose(*pose)
+        self._moved()
+        if arrived:
+            return f'The robot arrived at {name}.{note}'
+        return (f'The robot did not reach {name}: {reason}.{note} The rest of the request is '
+                'cancelled. Tell the user the reason.')
+
+    def drive_back(self, name: str) -> str:
+        place = self.memory.find_place(name) if name else self.memory.command.start
+        if place is None:
+            problem = (f"there is no single saved place '{name}'" if name
+                       else 'the start of this command is not known')
+            return f'The robot did not move: {problem}. {self.memory.describe_places()}'
+        title = f'{place.label} ({place.name})'
+        pose = self._robot_pose()
+        if pose is not None and same_pose(pose, place.pose):
+            return (f'The robot did not move: it already stands at {title}. '
+                    + self.memory.describe_places())
+        return self.drive(place.pose, title)
+
+    def _prepare_drive(self) -> tuple[Outcome, str]:
+        """Also notices whether the claw has lost its object, or holds an unknown one."""
+        outcome = self._skills.run('prepare_drive')
+        note = ''
+        if outcome.ok:
+            self._kinect = 'down'
+            held = self.memory.held
+            if held and not outcome.result.holding:
+                self.memory.held = None
+                note = f' But the claw was already empty before the drive: {held.name} is lost.'
+            elif not held and outcome.result.holding:
+                self.memory.held = HeldObject('an unknown object', 'an unknown place')
+        return outcome, note
+
+    def _moved(self) -> None:
+        self._detection = None
+        self._docked = ''
+        self._at_viewpoint = False
+
+    def _save_place(self, destination: str) -> None:
+        pose = self._robot_pose()
+        if pose is not None and not self._at_viewpoint:
+            self.memory.save_place(
+                pose, self._place_name(pose), f'before the drive to {destination}')
+
+    def _robot_pose(self, timeout: float = 2.0) -> Pose | None:
+        try:
+            transform = self._connector.get_transform(MAP, ROBOT, timeout_sec=timeout).transform
+        except Exception as error:  # tf2 has several unrelated exceptions for a missing frame
+            self._connector.node.get_logger().warning(f'No robot pose: {error!r}')
+            return None
+        q = transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2))
+        return transform.translation.x, transform.translation.y, yaw
+
+    def _place_name(self, pose: Pose) -> str:
+        distance, name = min(
+            ((math.hypot(loc.position.x - pose[0], loc.position.y - pose[1]), loc.names[0])
+             for loc in self._book.locations), default=(math.inf, ''))
+        if distance <= AT_LOCATION:
+            return name
+        if self._docked:
+            furniture = self._target.furniture if self._target else None
+            return f'at the {furniture.names[0]}' if furniture else 'at the table'
+        return f'between locations, nearest: {name}' if name else 'no location'
+
+    # Finding the object
+
+    def drive_to_viewpoint(self, name: str, place: str) -> str:
+        if self.memory.held:
+            return (f'The robot did not move: the claw still holds {self.memory.held.name}. '
+                    'It can only fetch one object at a time.')
+        if self._no_detections_left():
+            return f'The robot did not move. {self._no_detections_left()}'
+        target, problem = self._resolve(name, place)
+        if target is None:
+            return f'The robot did not move: {problem}'
+        self._target = target
+        position = target.expected or (*target.furniture.center, target.furniture.height)
+        self._save_place(f'the {target.furniture.names[0]}')
+        tried = self.memory.command.tried.setdefault(name_key(target.name), [])
+        outcome = self._skills.run(
+            'drive_to_viewpoint', target=_point(position), tried=list(tried),
+            furniture=Polygon(points=[Point32(x=x, y=y) for x, y in target.furniture.corners]))
+        result = outcome.result
+        if outcome.ran:
+            self._kinect = 'down'
+            if result is None or result.pose_found:
+                self._moved()
+                self._at_viewpoint = True
+            if result is not None and result.pose_found:
+                tried.append(result.pose)
+        if outcome.ok:
+            return (f'The robot stands at viewpoint {len(tried)} for {target.name}, looking at '
+                    f'the {target.furniture.names[0]} from {result.distance:.1f} m. The Kinect '
+                    'still looks straight down.')
+        if result is not None and outcome.ran and not result.pose_found:
+            return f'The robot did not move, there is no other viewpoint: {outcome.message}.'
+        return f'The robot is not at a viewpoint: {outcome.message}.'
+
+    def _resolve(self, name: str, place: str) -> tuple[Target | None, str]:
+        known = self._knowledge.find_object(name)
+        furniture = self._knowledge.find_place(place) if place else None
+        if known and (furniture is None or furniture is known.furniture):
+            position = known.position
+            expected = self.memory.seen_at(known.names[0]) or (
+                (*position, known.furniture.height) if position else None)
+            return Target(known.names[0], known.prompt, expected, known.furniture), ''
+        if furniture is None:
+            problem = (f"no furniture is known at '{place}'" if place else
+                       f"it is not known where '{name}' is")
+            return None, f'{problem}. {self._knowledge.describe()}'
+        title, prompt = (known.names[0], known.prompt) if known else (name, name)
+        return Target(title, prompt, self.memory.seen_at(title), furniture), ''
+
+    def tilt_kinect(self, view: str) -> str:
+        outcome = self._skills.run('tilt_kinect', tilt_deg=TILT_DEG[view])
+        if not outcome.ok:
+            if outcome.ran:
+                self._kinect = ''
+            return f'The Kinect was not tilted: {outcome.message}.'
+        self._kinect = view
+        return ('The Kinect looks at the table in front of the robot.' if view == 'table'
+                else 'The Kinect looks straight down.')
+
+    def _no_detections_left(self) -> str:
+        used, limit = self.memory.command.detections, self.memory.max_detections
+        return f'All {limit} detection attempts are used. {GIVE_UP}' if used >= limit else ''
+
+    def detect(self, name: str) -> str:
+        if self._no_detections_left():
+            return f'Not searched. {self._no_detections_left()}'
+        if self._kinect == 'down':
+            return ('Not searched, no attempt used: the Kinect looks straight down. Tilt it to '
+                    'the table first.')
+        known = self._knowledge.find_object(name)
+        title = known.names[0] if known else name
+        if self._target is None or name_key(self._target.name) != name_key(title):
+            self._target, _ = self._resolve(name, '')
+            self._target = self._target or Target(name, name, None, None)
+        target = self._target
+        expected = {'expected': _point(target.expected)} if target.expected else {}
+        outcome = self._skills.run('locate_object', prompt=target.prompt, **expected)
+        if not outcome.ran:
+            return f'Not searched, no attempt used: {outcome.message}.'
+        if self._navigator.group.stop_reason:
+            return f'The search did not finish: {outcome.message}.'
+        memory = self.memory
+        memory.command.detections += 1
+        attempt = f'Detection attempt {memory.command.detections} of {memory.max_detections}'
+        self._detection = None
+        if not outcome.ok:
+            end = GIVE_UP if self._no_detections_left() else 'Try another viewpoint.'
+            return f'{attempt}: {target.name} not found: {outcome.message}. {end}'
+        result = outcome.result
+        p = result.position.point
+        target.expected = (p.x, p.y, p.z)
+        memory.see(target.name, target.expected)
+        self._detection = Detection(target.name, result.table_found)
+        self._pose = self._robot_pose()
+        table = ('' if result.table_found else ' But no table was found below it, which docking '
+                 'needs. Detect it again from another viewpoint.')
+        return f'{attempt}: {target.name} found. {outcome.message}.{table}'
+
+    # Grasping it
+
+    def dock(self) -> str:
+        if self.memory.held:
+            return (f'The robot did not move: the claw still holds {self.memory.held.name}.')
+        if self._detection is None:
+            return ('The robot did not move: no object was detected since the last drive. '
+                    'Detect it first.')
+        if not self._detection.table_found:
+            return ('The robot did not move: no table was found below the object. Detect it '
+                    'again from another viewpoint.')
+        name = self._detection.name
+        outcome = self._skills.run('dock_at_object')
+        if outcome.ran:
+            self._moved()
+            self._kinect = 'down'
+        if not outcome.ok:
+            return f'The robot is not docked: {outcome.message}.'
+        self._docked = name
+        self._pose = self._robot_pose()
+        gap = '' if outcome.result.docked else ' There is a gap to the table, try to pick anyway.'
+        return f'The robot stands at the table in front of {name}. {outcome.message}.{gap}'
+
+    def pick(self) -> str:
+        memory = self.memory
+        if memory.held:
+            return f'Nothing done: the claw already holds {memory.held.name}.'
+        if not self._docked:
+            return 'Nothing done: the robot is not docked at an object. Detect it and dock first.'
+        used, limit = memory.command.picks, memory.max_picks
+        if used >= limit:
+            return f'Nothing done: all {limit} pick attempts are used. {GIVE_UP}'
+        name = self._docked
+        outcome = self._skills.run('pick_object')
+        if not outcome.ran:
+            return f'Not picked, no attempt used: {outcome.message}.'
+        memory.command.picks += 1
+        self._kinect = ''
+        attempt = f'Pick attempt {memory.command.picks} of {limit}'
+        if outcome.ok:
+            pose = self._robot_pose()
+            memory.held = HeldObject(name, self._place_name(pose) if pose else 'the table')
+            memory.forget(name)
+            # After so many steps the model tends to forget what exactly it was asked for
+            return (f'{attempt}: the claw holds {name} now. {outcome.message}. The robot is still '
+                    f'at the table. The request of the user was: "{self._request}"')
+        result = outcome.result
+        stage = f' at the stage "{result.failed_stage}"' if result and result.failed_stage else ''
+        text = f'{attempt} failed{stage}: {outcome.message}.'
+        if memory.command.picks >= limit:
+            return f'{text} {GIVE_UP}'
+        return f'{text} The robot is still at the table, picking can be tried again right away.'
+
+    def open_claw(self) -> str:
+        outcome = self._skills.run('open_claw')
+        if not outcome.ok:
+            return f'The claw was not opened: {outcome.message}.'
+        held, self.memory.held = self.memory.held, None
+        dropped = outcome.result.was_holding
+        if held and dropped:
+            pose = self._robot_pose()
+            place = f' at this place: {self._place_name(pose)}' if pose else ''
+            table = '' if self._docked else ' It is not on the table anymore.'
+            return f'The claw is open and has dropped {held.name}{place}.{table}'
+        if held:
+            return (f'The claw is open, but it was already empty: {held.name} was lost on the '
+                    'way and is not here.')
+        return 'The claw is open. ' + ('Something fell out.' if dropped else 'It was empty.')

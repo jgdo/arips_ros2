@@ -30,6 +30,8 @@ class FakeNav:
         self.goals = []
         self.canceled = 0
         self.position = (-1.0, 0.5)
+        self.yaw = 0.0
+        self.on_goal = lambda: None  # called when a goal starts
         self._node = node
         self._lock = threading.Lock()
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -53,13 +55,15 @@ class FakeNav:
         transform.header.frame_id = 'map'
         transform.child_frame_id = 'arips_wheel_center'
         transform.transform.translation.x, transform.transform.translation.y = self.position
-        transform.transform.rotation.w = 1.0
+        transform.transform.rotation.z = math.sin(self.yaw / 2)
+        transform.transform.rotation.w = math.cos(self.yaw / 2)
         self._tf.sendTransform(transform)
 
     def _execute(self, goal_handle):
         pose = goal_handle.request.pose.pose
         yaw = math.degrees(2 * math.atan2(pose.orientation.z, pose.orientation.w))
         self.goals.append((pose.position.x, pose.position.y, yaw))
+        self.on_goal()
         end = time.monotonic() + self.drive_time
         while time.monotonic() < end:
             if goal_handle.is_cancel_requested:
@@ -71,6 +75,7 @@ class FakeNav:
             goal_handle.abort()
             return NavigateToPose.Result(error_code=9000, error_msg=self.error)
         self.position = (pose.position.x, pose.position.y)
+        self.yaw = math.radians(yaw)
         goal_handle.succeed()
         return NavigateToPose.Result()
 

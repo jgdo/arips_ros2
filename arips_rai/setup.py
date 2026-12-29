@@ -19,7 +19,7 @@ setup(
     zip_safe=True,
     maintainer='Mark Prediger',
     maintainer_email='markprediger@gmail.com',
-    description='RAI agent that drives ARIPS to named locations by text command',
+    description='RAI agent that drives ARIPS and fetches objects by text command',
     license='BSD',
     # No console scripts: the nodes run with the Python of .venv-rai, see the launch file.
 )

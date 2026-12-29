@@ -1,6 +1,8 @@
 """The ARIPS agent: RAI's ReAct agent with the tools of this package. Used by both UIs."""
 
+import argparse
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +16,13 @@ from rai.communication.ros2 import ROS2Connector
 from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import Trigger
 
+from arips_rai.fetching import Fetching
+from arips_rai.knowledge import KnowledgeBook
 from arips_rai.locations import LocationBook
 from arips_rai.navigation import Navigator
+from arips_rai.object_tools import OBJECT_TOOLS
+from arips_rai.skills import SkillClient
+from arips_rai.task_memory import TaskMemory
 from arips_rai.tools import GetRobotLocationTool, ListLocationsTool, NavigateToLocationTool
 
 STOP_SERVICE = '/arips_rai/stop'
@@ -46,9 +53,77 @@ Never write a placeholder instead of real names.
 answer), in one or two short sentences without formatting."""
 
 
-def trim_history(messages: list[BaseMessage], max_turns: int) -> None:
-    """Keep the system prompt and the last user turns. Changes the list in place."""
+OBJECT_ABILITIES = """Your only abilities are your tools: listing locations, telling where the \
+robot is, driving to a named location, and fetching objects one at a time: finding an object on \
+known furniture, picking it up with the claw, driving with it and opening the claw."""
+
+OBJECT_RULES = """{knowledge}
+
+Fetching objects, only if the user wants an object picked up or brought:
+- The usual steps to pick up an object are drive_to_viewpoint, tilt_kinect to the table, \
+detect_object, dock_at_object and pick_object. Every step is a tool call without any text. \
+Start at once, even if the robot is in another room.
+- If the object is not found, search again from another viewpoint. If picking fails, pick again. \
+Every result says whether attempts are left.
+- After picking, do what is left of the request. To bring, fetch or get an object: drive_back, \
+then open_claw. To take it to a named location: navigate_to_location at once, without \
+drive_back. If it was only to be picked up: stay at the table, keep it in the claw and tell the \
+user.
+- If you give up on an object, use drive_back to return to where the command started, then tell \
+the user what failed.
+- If the user wants an unknown object picked up or brought and says on which furniture it is, \
+search there. Without that, do not search: say that you do not know where the object is.
+- If a result says that the user stopped the robot or that something is not running, call no \
+more tools. Tell the user the reason.
+- Say that an object was found, picked up, brought or lost only if a tool result says so."""
+
+STATE = """
+
+Current state:
+{memory}"""
+
+
+def object_prompt() -> str:
+    """The navigation prompt, extended by the object tools. The changing part is at the end.
+
+    The rules for driving stay behind those for objects: the other way round, the model applied
+    the retries for objects to failed drives.
+    """
+    head, rules = SYSTEM_PROMPT.split('{locations}\n\n')
+    start = head.index('Your only abilities')
+    return (f'{head[:start]}{OBJECT_ABILITIES}\n\n{{locations}}\n\n{OBJECT_RULES}\n\n'
+            f'{rules}{STATE}')
+
+
+class CurrentPromptModel:
+    """Language model that gets a fresh system prompt with every request.
+
+    The task memory changes with every tool call. RAI sets the prompt only once per command.
+    """
+
+    def __init__(self, model, prompt: Callable[[], str]):
+        self._model = model
+        self._prompt = prompt
+
+    def bind_tools(self, tools) -> 'CurrentPromptModel':
+        return CurrentPromptModel(self._model.bind_tools(tools), self._prompt)
+
+    def invoke(self, messages: list[BaseMessage], config: RunnableConfig | None = None):
+        messages[0] = SystemMessage(self._prompt())
+        return self._model.invoke(messages, config=config)
+
+
+def trim_history(messages: list[BaseMessage], max_turns: int, max_chars: int = 0) -> None:
+    """Keep the system prompt and the last user turns. Changes the list in place.
+
+    max_chars: also drop older turns until the text is shorter. The last turn always stays.
+    """
     turns = [i for i, message in enumerate(messages) if isinstance(message, HumanMessage)]
+    if max_chars:
+        sizes = [len(str(message.content)) + len(str(getattr(message, 'tool_calls', '')))
+                 for message in messages]
+        while max_turns > 1 and len(turns) > 1 and sum(sizes[turns[-max_turns:][0]:]) > max_chars:
+            max_turns = min(max_turns, len(turns)) - 1
     if len(turns) > max_turns:
         messages[:turns[-max_turns]] = [
             message for message in messages[:1] if isinstance(message, SystemMessage)]
@@ -58,25 +133,49 @@ class AripsAgent(Runnable):
     """Runs one user command. The message list is extended in place, as in RAI's agents."""
 
     max_steps = 30
+    max_steps_fetching = 80     # one tool call takes two steps
     max_turns = 8
+    max_chars_fetching = 24000  # about half of the context
 
-    def __init__(self, graph: Runnable, book: LocationBook, navigator: Navigator):
+    def __init__(self, graph: Runnable, prompt: Callable[[], str], navigator: Navigator,
+                 fetching: Fetching | None = None):
         self._graph = graph
-        self._book = book
+        self._prompt = prompt
         self.navigator = navigator
+        self.fetching = fetching
+
+    def stop(self) -> None:
+        """Stop the robot and the current command. Does not block."""
+        self.navigator.stop()  # and the skills, they are in the same group
 
     def invoke(self, input: dict[str, Any], config: RunnableConfig | None = None, **kwargs):
         self.navigator.start_run()
         messages = input['messages']
-        trim_history(messages, self.max_turns)
+        if self.fetching:
+            trim_history(messages, self.max_turns, self.max_chars_fetching)
+            self.fetching.start_command(messages[-1].text)
+        else:
+            trim_history(messages, self.max_turns)
         # Always the current locations: they can change while the agent runs
-        prompt = SystemMessage(SYSTEM_PROMPT.format(locations=self._book.describe()))
+        prompt = SystemMessage(self._prompt())
         if messages and isinstance(messages[0], SystemMessage):
             messages[0] = prompt
         else:
             messages.insert(0, prompt)
-        config = {**(config or {}), 'recursion_limit': self.max_steps}
-        return self._graph.invoke(input, config, **kwargs)
+        steps = self.max_steps_fetching if self.fetching else self.max_steps
+        return self._graph.invoke(input, {**(config or {}), 'recursion_limit': steps}, **kwargs)
+
+
+def parse_arguments() -> argparse.Namespace:
+    """Command line of both UIs."""
+    def boolean(text: str) -> bool:
+        return text.lower() == 'true'
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--use-sim-time', type=boolean, default=False)
+    parser.add_argument('--object-skills', type=boolean, default=True)
+    parser.add_argument('--knowledge-file', default='')
+    return parser.parse_args()
 
 
 def create_connector(node_name: str, use_sim_time: bool) -> ROS2Connector:
@@ -96,10 +195,18 @@ def create_connector(node_name: str, use_sim_time: bool) -> ROS2Connector:
     return connector
 
 
-def create_agent(connector: ROS2Connector, **llm_options) -> AripsAgent:
+def create_agent(connector: ROS2Connector, object_skills: bool = True, knowledge_file: str = '',
+                 **llm_options) -> AripsAgent:
+    """Create the agent. Without object_skills it can only drive to named locations."""
     node = connector.node
+    share = Path(get_package_share_directory('arips_rai'))
     book = LocationBook(node)
     navigator = Navigator(node)
+    fetching = None
+    if object_skills:
+        knowledge = KnowledgeBook(knowledge_file or share / 'config' / 'knowledge.yaml')
+        fetching = Fetching(connector, book, knowledge, TaskMemory(), navigator,
+                            SkillClient(node, navigator.group))
 
     def handle_stop(request, response):
         navigator.stop()
@@ -110,18 +217,28 @@ def create_agent(connector: ROS2Connector, **llm_options) -> AripsAgent:
 
     node.create_service(Trigger, STOP_SERVICE, handle_stop)
 
-    config = Path(get_package_share_directory('arips_rai')) / 'config' / 'config.toml'
     # One tool call per answer: otherwise the model would request the second drive before it
     # knows whether the first one succeeded.
     options = {'temperature': 0.0, 'streaming': True, 'api_key': 'local',
                'model_kwargs': {'parallel_tool_calls': False}, **llm_options}
-    llm = get_llm_model('complex_model', config_path=str(config), **options)
-    graph = create_react_runnable(
-        llm=llm,
-        tools=[
-            ListLocationsTool(connector=connector, book=book),
-            GetRobotLocationTool(connector=connector, book=book),
-            NavigateToLocationTool(connector=connector, book=book, navigator=navigator),
-        ],
-    )
-    return AripsAgent(graph, book, navigator)
+    llm = get_llm_model(
+        'complex_model', config_path=str(share / 'config' / 'config.toml'), **options)
+    tools = [
+        ListLocationsTool(connector=connector, book=book),
+        GetRobotLocationTool(connector=connector, book=book),
+        NavigateToLocationTool(
+            connector=connector, book=book, navigator=navigator, fetching=fetching),
+    ]
+    if fetching:
+        template = object_prompt()
+
+        def prompt() -> str:
+            return template.format(locations=book.describe(), knowledge=knowledge.describe(),
+                                   memory=fetching.describe_state())
+
+        llm = CurrentPromptModel(llm, prompt)
+        tools += [tool(connector=connector, fetching=fetching) for tool in OBJECT_TOOLS]
+    else:
+        def prompt() -> str:
+            return SYSTEM_PROMPT.format(locations=book.describe())
+    return AripsAgent(create_react_runnable(llm=llm, tools=tools), prompt, navigator, fetching)

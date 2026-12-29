@@ -6,7 +6,6 @@
 /arips_rai/stop       std_srvs/Trigger      stop the robot and the current command
 """
 
-import argparse
 import queue
 
 import rclpy
@@ -15,7 +14,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from openai import APIConnectionError
 from std_msgs.msg import String
 
-from arips_rai.agent import AripsAgent, create_agent, create_connector
+from arips_rai.agent import AripsAgent, create_agent, create_connector, parse_arguments
 
 STOP_WORDS = {'stop', 'stopp', 'halt', 'anhalten'}
 
@@ -35,7 +34,7 @@ class TextInterface(BaseCallbackHandler):
     def _on_text(self, msg: String) -> None:
         text = msg.data.strip()
         if text.casefold().rstrip('!. ') in STOP_WORDS:
-            self._agent.navigator.stop()
+            self._agent.stop()
             self._reply('Stopping.')
         elif text and self._status != 'ready':
             self._reply('I am still busy with the last command. Stop it first.')
@@ -82,14 +81,13 @@ class TextInterface(BaseCallbackHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--use-sim-time', default='false')
-    arguments = parser.parse_args()
+    arguments = parse_arguments()
 
     rclpy.init()
     # The connector spins the node in its own thread.
-    connector = create_connector('arips_rai_agent', arguments.use_sim_time.lower() == 'true')
-    interface = TextInterface(connector.node, create_agent(connector))
+    connector = create_connector('arips_rai_agent', arguments.use_sim_time)
+    interface = TextInterface(connector.node, create_agent(
+        connector, arguments.object_skills, arguments.knowledge_file))
     connector.node.get_logger().info('ARIPS agent ready')
     try:
         while rclpy.ok():
