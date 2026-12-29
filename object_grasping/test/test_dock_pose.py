@@ -219,7 +219,7 @@ def test_pose_is_in_the_map_of_the_table_image():
     expected = rotation @ (1 - .094, 0, 0) + translation
     assert (dock.x, dock.y) == pytest.approx(expected[:2], abs=0.01)
     assert dock.yaw == pytest.approx(0.5, abs=0.02) and dock.docked
-    assert node.tables[-1] == (pipeline.table, dock)
+    assert node.tables[-1] == (pipeline.map_table, dock)
     pipeline.clear_table()
     assert pipeline.dock is pipeline.map_table is None and node.tables[-1] == (None, None)
 
@@ -265,7 +265,7 @@ def test_markers_and_pose_are_in_the_map(distance, color, count):
     assert len(dock) == count and {m.header.frame_id for m in dock} == {'map'}
     assert (dock[0].color.r, dock[0].color.g, dock[0].color.b) == pytest.approx(color)
     edges = [m for m in markers[0].markers if m.ns == 'table_edges']
-    assert {m.header.frame_id for m in edges} == {'base_link'}
+    assert {m.header.frame_id for m in edges} == {'map'}
     assert poses[0].header.frame_id == 'map'
 
 

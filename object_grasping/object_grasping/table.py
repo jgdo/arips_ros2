@@ -9,7 +9,7 @@ object was detected.
 """
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -43,6 +43,9 @@ CHECK_GAP = 0.05
 END_MARGIN = 0.03  # [m] of edge on both sides of the flat robot front
 MAX_SHIFT = 0.12  # [m] sideways from the object, still in reach of the arm
 MAX_OBJECT_GAP = 0.25  # [m] interruption of an edge by the object standing at it
+# Arrival, measured with the localization
+MAX_DOCK_GAP, MAX_DOCK_TURN = 0.03, math.radians(3.0)
+OBJECT_AHEAD, OBJECT_BESIDE = (0.05, 0.20), 0.13  # [m] from the middle of the robot front
 LETHAL, NO_INFORMATION = 254, 255  # costs of nav2_costmap_2d
 
 
@@ -163,6 +166,16 @@ class Costmap:
 
 
 @dataclass
+class Arrival:
+    """Where the robot really stands at the table."""
+
+    gap: float  # [m] from the closest point of the robot front to the edge
+    turn: float  # [rad] from the wanted heading
+    ahead: float  # [m] of the object from the middle of the robot front
+    left: float
+
+
+@dataclass
 class DockPose:
     """Robot pose facing a table edge, in the frame of the footprint.
 
@@ -191,6 +204,33 @@ class DockPose:
         area = np.vstack([self.place(footprint, gap - self.gap)
                           for gap in (max(START_GAP, last), last)])
         return cv2.convexHull(area.astype(np.float32))[:, 0]
+
+    def arrival(self, x, y, yaw, footprint, position):
+        """Compare the robot pose with this one; position: of the object."""
+        footprint = np.asarray(footprint, dtype=np.float64)
+        front = footprint[:, 0].max()
+        robot = replace(self, x=x, y=y, yaw=yaw)
+        toward = np.array([math.cos(self.yaw), math.sin(self.yaw)])
+        edge = self.place([(front + self.gap, 0.0)])[0]
+        c, s = math.cos(yaw), math.sin(yaw)
+        ahead, left = np.array([[c, s], [-s, c]]) @ (np.asarray(position)[:2] - (x, y))
+        return Arrival(float(((edge - robot.place(footprint)) @ toward).min()),
+                       math.remainder(yaw - self.yaw, 2 * math.pi), float(ahead - front),
+                       float(left))
+
+    def arrival_problem(self, arrival):
+        """Why the robot is not where the arm needs it, '' if it is."""
+        if self.docked and abs(arrival.gap) > MAX_DOCK_GAP:
+            return f'it is not docked, its front is {arrival.gap:.3f} m from the edge'
+        if self.docked and abs(arrival.turn) > MAX_DOCK_TURN:
+            return f'it is turned by {math.degrees(arrival.turn):.1f} deg to the edge'
+        low, high = OBJECT_AHEAD
+        if not self.docked and not low <= arrival.ahead <= high:
+            return (f'the object is {arrival.ahead:.3f} m in front of it instead of '
+                    f'{low:.2f}-{high:.2f} m')
+        if abs(arrival.left) > OBJECT_BESIDE:
+            return f'the object is {abs(arrival.left):.3f} m beside its middle'
+        return ''
 
     def lines(self, footprint):
         """Robot outline, an arrow in driving direction and the gap as a list of (start, end)

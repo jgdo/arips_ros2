@@ -50,3 +50,12 @@
 - The dock pose refuses unknown cells below the robot, because `DockAtEdge` does too.
 - An object standing right at the edge interrupts the free edge when seen from the front. The dock
   pose joins both parts again. The table result still shows them separately.
+- **The folded arm never reaches over a table.** With the joints of `door_grasp_folded`, arm, mast
+  and Kinect stay at least 2 cm behind the robot front at every slider height (from the URDF
+  meshes). **3 Drive and dock** therefore checks only the three rotary joints.
+- **A successful `NavigateAndDock` does not mean docked**, without an edge it drives to the goal
+  normally. The UI compares the robot pose with the edge afterwards. This uses the
+  localization, so its error adds to the measured gap.
+- **Closing the UI must cancel its goals.** The default signal handling of rclpy shuts ROS down
+  first, and Nav2 would drive on. [app.py](../../object_grasping/object_grasping/app.py) handles
+  the signals itself. Nothing cancels the drive if the process is killed.

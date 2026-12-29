@@ -8,6 +8,7 @@ import rclpy
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 
 from object_grasping.pipeline import GraspPipeline
 from object_grasping.ros_interface import GraspNode
@@ -22,7 +23,8 @@ def _spin(executor):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # ROS must still work after a signal, to stop a motion
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = GraspNode()
     executor = MultiThreadedExecutor()
     executor.add_node(node)
@@ -33,7 +35,8 @@ def main(args=None):
     window = MainWindow(node, GraspPipeline(node))
     window.show()
     # Let Ctrl+C close the window: Python only handles signals while it runs bytecode.
-    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: app.quit())
     keep_python_alive = QTimer()
     keep_python_alive.timeout.connect(lambda: None)
     keep_python_alive.start(200)
@@ -41,6 +44,8 @@ def main(args=None):
         app.exec()
     except KeyboardInterrupt:
         pass
+    if not window.worker.shutdown():
+        node.get_logger().error('Closed without a confirmed stop of the running motion')
     # The Qt loop owns the process here, so the spin thread has to be stopped explicitly.
     rclpy.try_shutdown()
     spin_thread.join(timeout=2.0)

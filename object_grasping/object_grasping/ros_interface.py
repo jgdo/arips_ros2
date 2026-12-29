@@ -20,6 +20,7 @@ from geometry_msgs.msg import PolygonStamped, PoseStamped
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
 from moveit_msgs.srv import GetPositionIK, GetStateValidity
+from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import GetCostmap
 from rcl_interfaces.msg import ParameterType
 from rcl_interfaces.srv import GetParameters
@@ -215,8 +216,10 @@ class GraspNode(Node):
             ('base_frame', 'base_link'),
             ('tool_frame', 'tool0'),
             ('map_frame', 'map'),
-            # Robot outline around the frame of navigation goals (arips_wheel_center), without
-            # padding, as in the global costmap of nav2.yaml
+            ('odom_frame', 'odom'),
+            ('robot_frame', 'arips_wheel_center'),  # of navigation goals
+            # Robot outline around robot_frame, without padding, as in the global costmap of
+            # nav2.yaml
             ('footprint', '[[0.094, -0.087], [0.094, 0.087], [-0.029, 0.210], [-0.203, 0.210], '
                           '[-0.326, 0.087], [-0.326, -0.087], [-0.203, -0.210], '
                           '[-0.029, -0.210]]'),
@@ -230,6 +233,12 @@ class GraspNode(Node):
             ('dock_min_edge_distance', 0.08),
             ('standoff_object_distance', 0.12),
             ('max_edge_distance', 0.20),
+            ('navigate_action', '/navigate_to_pose'),
+            ('dock_behavior_tree', 'NavigateAndDock'),
+            ('drive_timeout_s', 180.0),
+            # joint_2 to joint_4 against reset_state [rad]. The slider may have any height:
+            # the folded arm stays inside the footprint and does not reach over a table.
+            ('folded_tolerance', 0.1),
             # larger changes of the map pose since Find table need a new detection
             ('max_moved_distance', 0.02),
             ('max_moved_angle', math.radians(2.0)),
@@ -342,6 +351,8 @@ class GraspNode(Node):
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.dock_pub = self.create_publisher(PoseStamped, '~/dock_pose', 1)
         self.publish_table(None)
+        self._navigate_client = ActionClient(self, NavigateToPose, self.p('navigate_action'),
+                                             callback_group=self._cb)
         self._costmap_client = self.create_client(
             GetCostmap, self.p('costmap_service'), callback_group=self._cb)
         self._stereo_clients = [
@@ -505,8 +516,17 @@ class GraspNode(Node):
 
     def base_in_map(self, stamp=None):
         """(R, t) of the base frame in the map at exactly this time, by default now."""
+        return self._lookup_exact(self.p('map_frame'), self.p('base_frame'), stamp)
+
+    def robot_pose(self, frame):
+        """(x, y, yaw) of robot_frame now."""
+        rotation, translation = self._lookup_exact(frame, self.p('robot_frame'))
+        return (float(translation[0]), float(translation[1]),
+                math.atan2(rotation[1, 0], rotation[0, 0]))
+
+    def _lookup_exact(self, target, source, stamp=None):
+        """Like lookup, but never falls back to another time; None = now."""
         stamp = Time.from_msg(stamp) if stamp else self.get_clock().now()
-        target, source = self.p('map_frame'), self.p('base_frame')
         try:
             tf = self.tf_buffer.lookup_transform(
                 target, source, stamp, timeout=Duration(seconds=self.p('tf_timeout_s')))
@@ -643,7 +663,8 @@ class GraspNode(Node):
 
     def publish_table(self, table, dock=None):
         """Show the table edges: free ones green, others red, the closest free one thick; and
-        the robot outline at the edge: blue docked, orange with a gap. None removes all."""
+        the robot outline at the edge: blue docked, orange with a gap. The table is in the base
+        frame, with a dock pose both are in the map. None removes all."""
         markers = [Marker(action=Marker.DELETEALL)]
         for i, edge in enumerate(table.edges if table is not None else []):
             marker = Marker(ns='table_edges', id=i, type=Marker.CUBE, action=Marker.ADD)
@@ -657,7 +678,7 @@ class GraspNode(Node):
             marker.color.a = 1.0
             markers.append(marker)
         for marker in markers:
-            marker.header.frame_id = self.p('base_frame')
+            marker.header.frame_id = self.p('base_frame' if dock is None else 'map_frame')
         if dock is not None:
             for i, (start, end) in enumerate(dock.lines(self.footprint())):
                 marker = Marker(ns='dock_pose', id=i, type=Marker.CUBE, action=Marker.ADD)
@@ -1033,6 +1054,86 @@ class GraspNode(Node):
             raise RosError(f'No image on {self.p("kinect_image_topic")} after tilting the Kinect')
         return current
 
+    def check_arm_folded(self):
+        """Raise unless the arm is folded into the footprint; the slider height is free."""
+        name = self.p('reset_state')
+        if name not in self._srdf_states:
+            raise RosError(f'SRDF group state "{name}" unknown (is move_group running?)')
+        current = self.current_arm_joints()
+        if current is None:
+            raise RosError('No arm positions on /joint_states')
+        for joint, folded in self._srdf_states[name][1].items():
+            if joint != self.p('slider_joint') and \
+                    abs(current[joint] - folded) > self.p('folded_tolerance'):
+                raise RosError(
+                    f'The arm is not folded, {joint} is at {math.degrees(current[joint]):.0f} '
+                    f'instead of {math.degrees(folded):.0f} deg. Press "Reset arm" first')
+
+    def drive_to(self, x, y, yaw, behavior_tree='', stop=None):
+        """Drive robot_frame to a pose in the map with Nav2 and wait until it stands still. A
+        stop, an error or a timeout cancels the goal."""
+        goal = NavigateToPose.Goal(behavior_tree=behavior_tree)
+        goal.pose = self._pose((x, y, 0.0), (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)))
+        goal.pose.header.frame_id = self.p('map_frame')
+        check_stop(stop)
+        server_timeout = self.p('server_wait_timeout_s')
+        available = self._navigate_client.wait_for_server(timeout_sec=server_timeout)
+        check_stop(stop)
+        if not available:
+            raise RosError(f'{self.p("navigate_action")} is not available. '
+                           'Is the navigation running?')
+        send_goal = self._navigate_client.send_goal_async
+        send_future = send_goal(goal) if stop is None else stop.dispatch(send_goal, goal)
+        # A stop before the goal response still needs the handle to cancel that specific goal.
+        try:
+            self._wait(send_future, server_timeout, 'sending the goal to the navigation')
+        except RosError as error:
+            send_future.add_done_callback(self._cancel_late_goal)
+            detail = f'{error}; goal state unknown, will cancel if accepted'
+            if stop is not None and stop.requested:
+                raise StopRequested(f'Drive stop unconfirmed: {detail}') from error
+            raise RosError(detail) from error
+        handle = send_future.result()
+        if not handle.accepted:
+            check_stop(stop)
+            raise RosError('The navigation rejected the goal')
+        result_future = handle.get_result_async()
+        try:
+            self._wait(result_future, self.p('drive_timeout_s'), 'driving', stop=stop,
+                       alive=self._navigate_client.server_is_ready)
+        except (StopRequested, RosError) as reason:
+            try:
+                if not result_future.done():
+                    handle.cancel_goal_async()
+                    self._wait(result_future, server_timeout, 'waiting for the navigation to stop')
+                self._wait_until_still()
+            except Exception as error:
+                raise type(reason)(f'{reason}. Drive stop unconfirmed: {error}') from error
+            raise
+        response = result_future.result()
+        if response.status == GoalStatus.STATUS_CANCELED:
+            raise RosError('The drive was canceled by another program')
+        if response.status != GoalStatus.STATUS_SUCCEEDED:
+            result = response.result
+            raise RosError('The navigation failed: ' + (
+                result.error_msg or (f'error code {result.error_code}' if result.error_code
+                                     else 'it gave no reason')))
+        self._wait_until_still()
+
+    def _wait_until_still(self, still_s=0.3, timeout=3.0):
+        """Wait until the robot does not move in odometry."""
+        deadline = time.monotonic() + timeout
+        last, since = None, 0.0
+        while time.monotonic() < deadline:
+            pose = self.robot_pose(self.p('odom_frame'))
+            if last is None or math.dist(pose[:2], last[:2]) > 0.002 or \
+                    abs(math.remainder(pose[2] - last[2], 2 * math.pi)) > 0.005:
+                last, since = pose, time.monotonic()
+            elif time.monotonic() - since >= still_s:
+                return
+            time.sleep(0.02)
+        raise RosError('the robot is still moving')
+
     def move_reset(self, stop=None):
         name = self.p('reset_state')
         if name not in self._srdf_states:
@@ -1134,13 +1235,19 @@ class GraspNode(Node):
             if handle is not None and handle.accepted:
                 handle.cancel_goal_async()
         except Exception as error:
-            self.get_logger().error(f'Could not cancel late MoveIt goal: {error}')
+            self.get_logger().error(f'Could not cancel a late goal: {error}')
 
     @staticmethod
-    def _wait(future, timeout, what, stop=None):
+    def _wait(future, timeout, what, stop=None, alive=lambda: True, lost_timeout=10.0):
+        """alive: whether the action server is there; a result can be lost without it."""
         deadline = time.monotonic() + timeout
+        last_seen = time.monotonic()
         while not future.done():
             check_stop(stop)
+            if alive():
+                last_seen = time.monotonic()
+            elif time.monotonic() - last_seen > lost_timeout:
+                raise RosError(f'Lost the action server while {what}')
             if time.monotonic() > deadline:
                 raise RosError(f'Timed out {what}')
             time.sleep(0.01)

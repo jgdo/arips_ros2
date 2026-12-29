@@ -108,6 +108,13 @@ def describe_dock(dock):
     return text
 
 
+def describe_arrival(dock, arrival):
+    side = 'left' if arrival.left >= 0 else 'right'
+    return (f'{"Docked" if dock.docked else "At the table"} | gap {arrival.gap:.3f} m, turned '
+            f'{np.degrees(arrival.turn):.1f} deg | object {arrival.ahead:.3f} m in front, '
+            f'{abs(arrival.left):.3f} m to the {side}')
+
+
 def describe_table(table):
     longer, shorter = table.extent
     text = f'Table {table.height:.3f} m high, {longer:.2f} x {shorter:.2f} m visible | '
@@ -290,6 +297,7 @@ class Worker(QObject):
         self.busy = False
         self.stopping = False
         self._stop = None
+        self._thread = None
         self._done.connect(self._complete)
 
     def request_stop(self):
@@ -320,8 +328,17 @@ class Worker(QObject):
             else:
                 self._done.emit(name, result, None)
 
-        threading.Thread(target=job, daemon=True).start()
+        self._thread = threading.Thread(target=job, daemon=True)
+        self._thread.start()
         return True
+
+    def shutdown(self, timeout=9.0):
+        """Stop a running motion before the program ends; returns False if unconfirmed."""
+        if self._stop is None:
+            return True
+        self._stop.request()
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
 
     def _complete(self, name, result, error):
         self.busy = self.stopping = False
@@ -424,6 +441,9 @@ class MainWindow(QMainWindow):
         self.dock_button = QPushButton('2 Dock pose')
         self.dock_button.setToolTip('Choose the robot pose at the table edge. Needs the '
                                     'navigation for its costmap; nothing moves')
+        self.drive_button = QPushButton('3 Drive and dock')
+        self.drive_button.setToolTip('Tilt the Kinect straight down and drive to the dock pose. '
+                                     'THE ROBOT MOVES; Stop cancels the drive')
         self._disable_table_steps()
         self.status = QLabel('Loading grasp model ...')
         self.status.setWordWrap(True)
@@ -446,6 +466,7 @@ class MainWindow(QMainWindow):
         steps.addWidget(QLabel('Object on a table:'))
         steps.addWidget(self.table_button)
         steps.addWidget(self.dock_button)
+        steps.addWidget(self.drive_button)
         steps.addStretch(1)
         shape_controls = QHBoxLayout()
         shape_controls.addWidget(QLabel('Contour eps:'))
@@ -481,6 +502,7 @@ class MainWindow(QMainWindow):
         self.prompt.returnPressed.connect(self._detect)
         self.table_button.clicked.connect(self._find_table)
         self.dock_button.clicked.connect(self._find_dock_pose)
+        self.drive_button.clicked.connect(self._drive_and_dock)
         self.move_button.clicked.connect(self._move)
         self.pick_button.clicked.connect(self._pick)
         self.release_button.clicked.connect(self._release)
@@ -523,14 +545,17 @@ class MainWindow(QMainWindow):
             self._on_progress(str(error))
             return None
 
-    def _live(self):
+    def _show_live_images(self):
         self.frozen = False
         self.wrist_frozen = False
-        self.pipeline.clear_table()
         self._disable_table_steps()
         self.move_button.setEnabled(False)
         self.pick_button.setEnabled(False)
         self._kinect_seq = self._wrist_seq = -1
+
+    def _live(self):
+        self._show_live_images()
+        self.pipeline.clear_table()
         self._on_progress('Live view')
 
     # ---- actions ------------------------------------------------------------------------
@@ -608,6 +633,7 @@ class MainWindow(QMainWindow):
     def _disable_table_steps(self):
         self.table_button.setEnabled(False)
         self.dock_button.setEnabled(False)
+        self.drive_button.setEnabled(False)
 
     def _find_table(self):
         if self.worker.run('find table', self.pipeline.find_table):
@@ -616,6 +642,10 @@ class MainWindow(QMainWindow):
     def _find_dock_pose(self):
         if self.worker.run('dock pose', self.pipeline.find_dock_pose):
             self._disable_table_steps()
+
+    def _drive_and_dock(self):
+        if self._run_motion('drive', self.pipeline.drive_and_dock):
+            self._show_live_images()
 
     def _move(self):
         if self._run_motion('move', self.pipeline.move_to_pregrasp_and_match,
@@ -841,6 +871,9 @@ class MainWindow(QMainWindow):
             self._show_dock(result)
             self.table_button.setEnabled(True)
             self.dock_button.setEnabled(True)
+            self.drive_button.setEnabled(True)
+        elif name == 'drive':
+            self._on_progress(describe_arrival(self.pipeline.dock, result))
         elif name in ('move', 'grasp'):
             self._show_wrist(result)
             self.move_button.setEnabled(True)
@@ -882,6 +915,13 @@ class MainWindow(QMainWindow):
             self._draw_table()
             self.table_button.setEnabled(True)
             self.dock_button.setEnabled(True)
+        elif name == 'drive' and self.pipeline.dock is not None:  # it did not start to drive
+            self.frozen = True
+            self._show_dock(self.pipeline.dock)
+            for button in (self.table_button, self.dock_button, self.drive_button,
+                           self.move_button):
+                button.setEnabled(True)
+            self.status.setText(f'{name} failed: {error}')
         elif name in ('move', 'pick'):
             self.move_button.setEnabled(detection is not None and detection.targets is not None)
 

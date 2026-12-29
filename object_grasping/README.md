@@ -105,6 +105,15 @@ work there.
      0.12 m in front of it, so a gap to the table remains.
 
    If the robot has moved since **1 Find table**, detect the object again.
+
+   Click **3 Drive and dock** to drive there. **The robot moves.** It needs the arm folded (see
+   **Reset arm**), and checks again that the robot has not moved and the way is free. Then it
+   tilts the Kinect straight down, drives, and checks with the localization that the robot is
+   in place: docked with at most 3 cm of gap and 3 deg, or with the object 0.05 to 0.20 m in front.
+   The Kinect image is live during the drive. **Stop**, or closing the window, cancels the drive
+   and waits until the robot stands still. After a drive the detection is no longer valid; only
+   the table and the object position in the map are kept. After a stopped or failed drive,
+   detect the object again.
 3. Click **Move to pre-grasp** to capture the two `xyz_stereo` wrist views,
    match the object in the wrist image via `/match_correspondence`, predict a
    grasp and compute the 3D `/object_grasping/pick_pose`. If the requested
@@ -139,8 +148,8 @@ result becomes available. If a stage fails, the UI keeps the completed
 overlays, reports the error and skips the remaining stages.
 
 Click **Stop** to interrupt **Detect and pick**, **Move to pre-grasp**,
-**Pick**, **Release**, **Reset arm**, or **Search view**. This skips any remaining
-steps, cancels this UI's active MoveIt goal, or commands a moving claw or Kinect
+**Pick**, **Release**, **Reset arm**, **Search view**, or **3 Drive and dock**. This skips any
+remaining steps, cancels this UI's active MoveIt or navigation goal, or commands a moving claw or Kinect
 to hold its measured position. The button does not stop motions started by other nodes.
 
 ## Key parameters
@@ -169,7 +178,9 @@ to hold its measured position. The button does not stop motions started by other
   **2 Dock pose** uses `dock_min_edge_distance` (`0.08`), `standoff_object_distance` (`0.12`),
   `max_edge_distance` (`0.20`), `footprint` (as in `nav2.yaml`), `map_frame`, `costmap_service`
   and `costmap_footprint_topic`. A larger change of the map pose than `max_moved_distance`
-  (`0.02`) or `max_moved_angle` (2 deg) counts as moved. The result is on `~/dock_pose`, the pose
+  (`0.02`) or `max_moved_angle` (2 deg) counts as moved. **3 Drive and dock** uses
+  `navigate_action`, `dock_behavior_tree` (`NavigateAndDock`; a stand-off uses the default tree),
+  `drive_timeout_s` (`180`), `docked_tilt` (-90 deg) and `folded_tolerance` (`0.1` rad). The result is on `~/dock_pose`, the pose
   of `arips_wheel_center` in the map, and in `~/table_markers`.
 
 ## Tests

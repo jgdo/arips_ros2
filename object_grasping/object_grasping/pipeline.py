@@ -94,6 +94,7 @@ class GraspPipeline:
         self.map_pose = None  # (R, t) of the base frame in the map when the table was seen
         self.map_error = ''  # why the two are missing
         self.dock = None  # table.DockPose in the map
+        self.arrived = False  # the robot stands at the dock pose
         self.wrist = None  # WristView of the last pre-grasp move
         self.pick_pose = None
         self.pregrasp_height_lowered = False
@@ -415,7 +416,8 @@ class GraspPipeline:
         return detection
 
     def clear_table(self):
-        if self.table is not None:
+        self.arrived = False
+        if self.table is not None or self.map_table is not None:
             self.table = self.map_table = self.map_pose = self.dock = None
             self.node.publish_table(None)
 
@@ -472,8 +474,49 @@ class GraspPipeline:
         except TableError as error:
             raise RosError(str(error)) from error
         self.dock = dock
-        node.publish_table(self.table, dock)
+        node.publish_table(self.map_table, dock)
         return dock
+
+    def drive_and_dock(self, progress=lambda text: None, stop=None):
+        """Drive to the dock pose with the Kinect looking straight down and check with the
+        localization that the robot is there; returns a table.Arrival.
+
+        From the start of the drive on, only the table and the object in the map are kept. If
+        it fails after that, they are cleared too.
+        """
+        if self.dock is None:
+            raise RosError('Choose the dock pose first')
+        node, dock = self.node, self.dock
+        footprint = node.footprint()
+        progress('Checking the arm and the way ...')
+        node.check_arm_folded()
+        self._check_not_moved()
+        obstacle = node.grab_costmap().obstacle_in(dock.drive_area(footprint))
+        if obstacle:
+            raise RosError(f'The dock pose is no longer free: {obstacle}. Press "2 Dock pose" '
+                           'again')
+        check_stop(stop)
+        progress('Tilting the Kinect straight down ...')
+        node.tilt_kinect(node.p('docked_tilt'), stop=stop)
+        self._check_not_moved()
+        self.detection = self.table = self.map_pose = None  # relative to the old robot pose
+        self.wrist = self.pick_pose = None
+        progress('Driving to the table and docking ...' if dock.docked else
+                 'Driving to the table ...')
+        try:
+            node.drive_to(dock.x, dock.y, dock.yaw,
+                          node.p('dock_behavior_tree') if dock.docked else '', stop=stop)
+            arrival = dock.arrival(*node.robot_pose(node.p('map_frame')), footprint,
+                                   self.map_table.object_position)
+            problem = dock.arrival_problem(arrival)
+            if problem:
+                raise RosError(f'The navigation reported success, but the robot is not in place: '
+                               f'{problem}')
+        except Exception:
+            self.clear_table()
+            raise
+        self.arrived = True
+        return arrival
 
     def _check_not_moved(self):
         """The table is only known relative to the robot, and in the map only as well as the
