@@ -1,11 +1,31 @@
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-# Text-prompted object detection, wrist mask matching, wrist stereo and the grasping UI for the
-# simulation started with startup.launch.py. Needs neither Nav2 nor MoveIt for detection.
+# Text-prompted object detection, wrist mask matching, wrist stereo and the grasping UI or, with
+# skills:=true, the skill server for the simulation started with startup.launch.py. Never both,
+# they command the same arm. Needs neither Nav2 nor MoveIt for detection.
 def generate_launch_description():
+    skills = LaunchConfiguration('skills')
+    grasping_parameters = {
+        'use_sim_time': True,
+        # RGB and depth share the same camera in simulation, so there is no
+        # /kinect/depth_to_rgb
+        'kinect_depth_topic': '/kinect/depth/image_raw',
+        'kinect_info_topic': '/kinect/depth/camera_info',
+        # No /kinect/points2 either, the depth image has no lens distortion
+        'table_source': 'depth',
+        # 3 mm lower than on the real robot (0.01), the simulated fingers otherwise
+        # hold only the top of a 4 cm cube
+        'pick_depth': 0.013,
+    }
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'skills', default_value='false',
+            description='Start the action server /object_skills/* instead of grasp_ui'),
         Node(
             package='object_grasping',
             executable='detection_node',
@@ -38,19 +58,16 @@ def generate_launch_description():
         Node(
             package='object_grasping',
             executable='grasp_ui',
-            parameters=[{
-                'use_sim_time': True,
-                # RGB and depth share the same camera in simulation, so there is no
-                # /kinect/depth_to_rgb
-                'kinect_depth_topic': '/kinect/depth/image_raw',
-                'kinect_info_topic': '/kinect/depth/camera_info',
-                # No /kinect/points2 either, the depth image has no lens distortion
-                'table_source': 'depth',
-                # 3 mm lower than on the real robot (0.01), the simulated fingers otherwise
-                # hold only the top of a 4 cm cube
-                'pick_depth': 0.013,
-            }],
+            parameters=[grasping_parameters],
             output='screen',
+            condition=UnlessCondition(skills),
+        ),
+        Node(
+            package='object_grasping',
+            executable='skill_server',
+            parameters=[grasping_parameters],
+            output='screen',
+            condition=IfCondition(skills),
         ),
         Node(
             package='arips_gazebo',

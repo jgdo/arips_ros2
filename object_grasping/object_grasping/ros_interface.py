@@ -717,6 +717,21 @@ class GraspNode(Node):
 
     # ---- arm ----------------------------------------------------------------------------
 
+    def claw_position(self):
+        """Joint position [rad] of the claw now."""
+        return self._fresh(self._claw, self.p('claw_joint'))
+
+    def kinect_tilt(self):
+        """Tilt [rad] of the Kinect now."""
+        return self._fresh(self._kinect_tilt, self.p('kinect_joint'))
+
+    @staticmethod
+    def _fresh(state, joint, max_age=1.0):
+        position, received = state[:2]
+        if position is None or time.monotonic() - received > max_age:
+            raise RosError(f'No current {joint} position on /joint_states')
+        return position
+
     def elbow_position(self, wait_timeout=1.0):
         """Current position of elbow_joint from /joint_states, waiting briefly if needed."""
         elbow = self.p('elbow_joint')

@@ -55,9 +55,47 @@ def gz(args, timeout=10.0):
         return ''
 
 
-class ResetDoorTest(Node):
+class GazeboWorld:
+    """Door and robot in Gazebo, through the gz CLI; needs self.args with world, robot, door."""
+
+    def set_door_torque(self, torque):
+        a = self.args
+        gz(['topic', '-t', f'/world/{a.world}/wrench/persistent', '-m', 'gz.msgs.EntityWrench',
+            '-p', f'entity: {{name: "{a.door}::leaf", type: LINK}}, '
+                  f'wrench: {{torque: {{z: {torque}}}}}'])
+
+    def clear_door_torque(self):
+        a = self.args
+        gz(['topic', '-t', f'/world/{a.world}/wrench/clear', '-m', 'gz.msgs.Entity',
+            '-p', f'name: "{a.door}::leaf", type: LINK'])
+
+    def teleport_robot(self, x, y, yaw):
+        a = self.args
+        req = (f'name: "{a.robot}", position: {{x: {x}, y: {y}, z: 0.01}}, '
+               f'orientation: {{x: 0, y: 0, z: {math.sin(yaw / 2.0)}, w: {math.cos(yaw / 2.0)}}}')
+        out = gz(['service', '-s', f'/world/{a.world}/set_pose', '--reqtype', 'gz.msgs.Pose',
+                  '--reptype', 'gz.msgs.Boolean', '--timeout', '3000', '--req', req])
+        return 'true' in out
+
+    def leaf_angle_deg(self):
+        """Hinge angle of the door leaf from the world pose info, None if unavailable."""
+        out = gz(['topic', '-e', '-t', f'/world/{self.args.world}/pose/info', '-n', '1'],
+                 timeout=5.0)
+        i = out.find('name: "leaf"')
+        if i < 0:
+            return None
+        # The leaf pose is relative to the door model: a pure rotation about z by the hinge angle.
+        orientation = out[i:].split('orientation', 1)
+        if len(orientation) < 2:
+            return None
+        z = re.search(r'\bz:\s*(-?[\d.e+-]+)', orientation[1].split('}', 1)[0])
+        qz = float(z.group(1)) if z else 0.0  # gz omits zero fields
+        return math.degrees(2.0 * math.asin(max(-1.0, min(1.0, qz))))
+
+
+class ResetDoorTest(GazeboWorld, Node):
     def __init__(self, args):
-        super().__init__('reset_door_test')
+        Node.__init__(self, 'reset_door_test')
         self.args = args
         self._move_group = ActionClient(self, MoveGroup, '/move_action')
         self._cancel_nav = self.create_client(
@@ -118,40 +156,6 @@ class ResetDoorTest(Node):
             return False
         self.get_logger().info(f'{group} moved')
         return True
-
-    def set_door_torque(self, torque):
-        a = self.args
-        gz(['topic', '-t', f'/world/{a.world}/wrench/persistent', '-m', 'gz.msgs.EntityWrench',
-            '-p', f'entity: {{name: "{a.door}::leaf", type: LINK}}, '
-                  f'wrench: {{torque: {{z: {torque}}}}}'])
-
-    def clear_door_torque(self):
-        a = self.args
-        gz(['topic', '-t', f'/world/{a.world}/wrench/clear', '-m', 'gz.msgs.Entity',
-            '-p', f'name: "{a.door}::leaf", type: LINK'])
-
-    def teleport_robot(self, x, y, yaw):
-        a = self.args
-        req = (f'name: "{a.robot}", position: {{x: {x}, y: {y}, z: 0.01}}, '
-               f'orientation: {{x: 0, y: 0, z: {math.sin(yaw / 2.0)}, w: {math.cos(yaw / 2.0)}}}')
-        out = gz(['service', '-s', f'/world/{a.world}/set_pose', '--reqtype', 'gz.msgs.Pose',
-                  '--reptype', 'gz.msgs.Boolean', '--timeout', '3000', '--req', req])
-        return 'true' in out
-
-    def leaf_angle_deg(self):
-        """Hinge angle of the door leaf from the world pose info, None if unavailable."""
-        out = gz(['topic', '-e', '-t', f'/world/{self.args.world}/pose/info', '-n', '1'],
-                 timeout=5.0)
-        i = out.find('name: "leaf"')
-        if i < 0:
-            return None
-        # The leaf pose is relative to the door model: a pure rotation about z by the hinge angle.
-        orientation = out[i:].split('orientation', 1)
-        if len(orientation) < 2:
-            return None
-        z = re.search(r'\bz:\s*(-?[\d.e+-]+)', orientation[1].split('}', 1)[0])
-        qz = float(z.group(1)) if z else 0.0  # gz omits zero fields
-        return math.degrees(2.0 * math.asin(max(-1.0, min(1.0, qz))))
 
     # ------------------------------------------------------------------- main
 

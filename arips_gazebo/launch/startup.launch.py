@@ -2,7 +2,9 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, RegisterEventHandler)
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch.utilities import perform_substitutions
@@ -72,14 +74,43 @@ def start_maps(context):
     return [map_server, lifecycle_manager, semantic_map_server, route_graph_launch]
 
 
+def start_component_manager(context):
+    """With door_open, only once the door is open: the navigation must never see it closed."""
+    component_manager = Node(
+        package='component_manager',
+        executable='component_manager',
+        name='component_manager',
+        parameters=[{'config_file': os.path.join(
+            get_package_share_directory('arips_gazebo'), 'config', 'arips_components_sim.yaml')}],
+        output='screen',
+    )
+    if perform_substitutions(context, [LaunchConfiguration('door_open')]).lower() not in (
+            'true', '1'):
+        return [component_manager]
+
+    world = perform_substitutions(context, [LaunchConfiguration('world')])
+    open_door = Node(
+        package='arips_gazebo',
+        executable='open_door.py',
+        arguments=['--world', os.path.splitext(os.path.basename(world))[0]],
+        output='screen',
+    )
+
+    def on_exit(event, _):
+        if event.returncode == 0:
+            return [component_manager]
+        return [LogInfo(msg='The door is not open, not starting the component manager and with '
+                            'it the navigation. See the output of open_door.py')]
+
+    return [open_door, RegisterEventHandler(OnProcessExit(
+        target_action=open_door, on_exit=on_exit))]
+
+
 # Simulation counterpart of arips_launch/startup.launch.py. The robot description,
 # the static TFs and the hardware drivers are replaced by sim.launch.py.
 # Localization is replaced by ground truth: odom -> arips_wheel_center is the robot's
 # world pose from Gazebo and map -> odom is the identity.
 def generate_launch_description():
-    components_config = os.path.join(
-        get_package_share_directory('arips_gazebo'), 'config', 'arips_components_sim.yaml')
-
     sim_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
@@ -112,6 +143,9 @@ def generate_launch_description():
             description='Name of a world in arips_gazebo/worlds (rect, lu, ...) or path to an SDF file',
         ),
         DeclareLaunchArgument('gui', default_value='true', description='Start the Gazebo GUI'),
+        DeclareLaunchArgument(
+            'door_open', default_value='false',
+            description='Swing the door fully open before the component manager starts'),
 
         sim_launch,
         dashboard_launch,
@@ -125,11 +159,5 @@ def generate_launch_description():
             output='screen',
         ),
 
-        Node(
-            package='component_manager',
-            executable='component_manager',
-            name='component_manager',
-            parameters=[{'config_file': components_config}],
-            output='screen',
-        ),
+        OpaqueFunction(function=start_component_manager),
     ])

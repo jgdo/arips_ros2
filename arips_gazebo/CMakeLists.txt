@@ -8,7 +8,8 @@ install(DIRECTORY launch config media urdf worlds
 )
 
 install(PROGRAMS scripts/reset_door_test.py scripts/check_docking.py
-  scripts/sample_grasp_poses.py scripts/show_markers.py
+  scripts/sample_grasp_poses.py scripts/show_markers.py scripts/open_door.py
+  scripts/reset_fetch_test.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

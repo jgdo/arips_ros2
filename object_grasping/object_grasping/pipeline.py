@@ -375,14 +375,14 @@ class GraspPipeline:
         progress('Tilting the Kinect ...')
         return self.node.tilt_kinect(self.node.p('search_tilt'), stop=stop)
 
-    def detect(self, image, crop, prompt, progress=lambda text: None, stop=None):
+    def detect(self, image, crop, prompt, progress=lambda text: None, stop=None, choose=None):
         """Segment prompt in the crop (x, y, w, h) of the frozen image and compute targets."""
         self.clear_table()
         self.prompt = prompt
-        return self._detect(image, crop, prompt, progress, stop)
+        return self._detect(image, crop, prompt, progress, stop, choose)
 
-    def _detect(self, image, crop, prompt, progress, stop, choose=lambda detection: 0):
-        """choose: gives the index of the instance to use."""
+    def _detect(self, image, crop, prompt, progress, stop, choose=None):
+        """choose: gives the index of the instance to use, by default the best score."""
         self.detection = None
         self.wrist = self.pick_pose = None
         check_stop(stop)
@@ -408,7 +408,7 @@ class GraspPipeline:
             image=image, crop=crop, masks=segmentation.masks, scores=segmentation.scores,
             boxes=segmentation.boxes, depth_m=depth_m, K=K,
             camera_frame=depth_header.frame_id, stamp=depth_header.stamp)
-        self._select(choose(self.detection))
+        self._select(choose(self.detection) if choose else 0)
         return self.detection
 
     def select(self, index):
