@@ -78,12 +78,17 @@ def generate(raw_path, output_path):
     for name in ARM_EFFORT_JOINTS:
         find_named(root, 'joint', name).find('limit').set('effort', '$(arg arm_joint_effort)')
 
+    # The sim widens this limit, by default it stays as exported
+    kinect_limit = find_named(root, 'joint', 'kinect_joint').find('limit')
+    xacro_args = XACRO_ARGS + [('kinect_lower_limit', kinect_limit.get('lower'))]
+    kinect_limit.set('lower', '$(arg kinect_lower_limit)')
+
     for name, (mimicked, multiplier, offset) in MIMIC_JOINTS.items():
         find_named(root, 'joint', mimicked)
         ET.SubElement(find_named(root, 'joint', name), 'mimic',
                       joint=mimicked, multiplier=str(multiplier), offset=str(offset))
 
-    for index, (name, default) in enumerate(XACRO_ARGS):
+    for index, (name, default) in enumerate(xacro_args):
         root.insert(index, ET.Element(f'{{{XACRO_NS}}}arg', name=name, default=default))
 
     root.set('name', 'arips')
