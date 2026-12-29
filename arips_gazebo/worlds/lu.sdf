@@ -133,6 +133,35 @@
       </link>
     </model>
 
+    <!-- Object for the grasping tests: 4 cm cube on the table, near face 10 cm behind the front
+         edge, at the blue arrow in arips_maps/maps/lu_gazebo_grid_table.png -->
+    <model name="green_cube">
+      <pose>-0.305 -0.62 0.77 0 0 0</pose>
+      <link name="link">
+        <inertial>
+          <mass>0.05</mass>
+          <inertia>
+            <ixx>1.333e-5</ixx><iyy>1.333e-5</iyy><izz>1.333e-5</izz>
+            <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+          </inertia>
+        </inertial>
+        <collision name="collision">
+          <geometry>
+            <box><size>0.04 0.04 0.04</size></box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box><size>0.04 0.04 0.04</size></box>
+          </geometry>
+          <material>
+            <ambient>0.1 0.7 0.1 1</ambient>
+            <diffuse>0.1 0.7 0.1 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
     <!-- Door with frame in the doorway of lu.stl (wall y 2.0..2.35), from the CAD exports
          door_solid_frame.glb and door_solid_door.glb (both share the CAD coordinates:
          x thickness with the handle on +x; frame y -0.062..0.916, leaf y 0..0.854, hinge

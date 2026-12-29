@@ -48,3 +48,20 @@ def image_msg_to_mask(msg):
     if arr.ndim != 2:
         raise ValueError(f'Expected single-channel mask image, got shape {arr.shape}')
     return np.ascontiguousarray(arr > 0, dtype=bool)
+
+
+def cloud_msg_to_point_image(msg):
+    """Convert an organized sensor_msgs/PointCloud2 to HxWx3 float64 xyz, NaN = no depth."""
+    if msg.height < 2:
+        raise ValueError('The point cloud is not organized like an image')
+    offsets = {field.name: field.offset for field in msg.fields if field.datatype == 7}  # FLOAT32
+    if not {'x', 'y', 'z'} <= offsets.keys():
+        raise ValueError('The point cloud has no float32 fields x, y and z')
+    if len(msg.data) < msg.row_step * msg.height:
+        raise ValueError('The point cloud data is incomplete')
+    dtype = '>f4' if msg.is_bigendian else '<f4'
+    points = np.stack([
+        np.ndarray((msg.height, msg.width), dtype, msg.data, offsets[name],
+                   (msg.row_step, msg.point_step)) for name in 'xyz'], axis=-1).astype(np.float64)
+    points[~np.isfinite(points).all(axis=-1) | (points[..., 2] <= 0)] = np.nan
+    return points

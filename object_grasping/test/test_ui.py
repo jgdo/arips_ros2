@@ -130,7 +130,7 @@ def test_automatic_pick_displays_results_while_running_and_can_stop(monkeypatch)
     frame = SimpleNamespace(seq=7, latest=lambda: SimpleNamespace(image=image))
     pipeline = SimpleNamespace(
         load_models=lambda progress: None, grasp_model='grconvnet_cornell',
-        detection=None, wrist=None, pick_pose=None)
+        detection=None, wrist=None, pick_pose=None, clear_table=lambda: None)
     continue_to_match = threading.Event()
     continue_to_grasp = threading.Event()
 

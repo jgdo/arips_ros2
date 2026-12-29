@@ -24,6 +24,7 @@
   <exec_depend>compressed_depth_image_transport</exec_depend>
   <exec_depend>image_transport</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>tf2_geometry_msgs</exec_depend>
   <exec_depend>arips_launch</exec_depend>
   <exec_depend>arips_web_dashboard</exec_depend>
   <exec_depend>arips_voice_interface</exec_depend>
@@ -35,10 +36,17 @@
   <exec_depend>arips_route_graph</exec_depend>
   <exec_depend>arips_moveit_config</exec_depend>
   <exec_depend>joint_trajectory_server</exec_depend>
+  <exec_depend>object_grasping</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+
+  <test_depend>ament_cmake_pytest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

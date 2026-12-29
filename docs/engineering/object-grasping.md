@@ -17,3 +17,24 @@
   arm position; do not score the prismatic slider in revolute degrees.
   Run the package's isolated tests before relying on changes to projection,
   grasp ranking, or stop behavior.
+- **A simulated joint can stick at its limit.** Once `kinect_joint` in Gazebo had reached
+  -1.5708 rad, its lower limit in the URDF, it ignored all further commands until the
+  simulation was restarted. The real Kinect does reach -90 degrees. Only the
+  [simulation](../../arips_gazebo/urdf/arips_sim.urdf.xacro) therefore widens the limit,
+  through the xacro argument `kinect_lower_limit`. Commands must stay above the widened limit.
+- Detection of the cube in the `lu` world is checked from the poses of
+  [sample_grasp_poses.py](../../arips_gazebo/scripts/sample_grasp_poses.py). The measured xy
+  position is the mean of the visible surface points, so it lies up to about 1 cm from
+  the cube center, usually towards the camera.
+- **Table edges** come from [table.py](../../object_grasping/object_grasping/table.py), which has
+  no ROS dependency. Points on the front face just below the top are within the plane
+  tolerance; counting them as surface moved the edge outwards by more than 1 cm at a
+  distance. The edge is therefore placed between the view rays of the last table pixel and
+  the first lower pixel. An edge at the border of the depth image is `unknown`, never `free`.
+- The table is checked in Gazebo and with synthetic scenes only. No recording from the real
+  Kinect shows a table yet. On a recorded cloud of the robot's own base plate, only part of
+  the plate was found, with about 5 degrees of tilt, although the floor in the same cloud
+  was level to 0.5 degrees. Check a real table before relying on the edges.
+- Gazebo markers sent to the `/marker_array` service by
+  [show_markers.py](../../arips_gazebo/scripts/show_markers.py) appear in the GUI but not in
+  the simulated camera images.

@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 
 from object_grasping.grasp_detection import GRASP_MODELS
 from object_grasping.ros_interface import StopRequested, StopToken
+from object_grasping.table import BLOCKED, FREE, UNKNOWN, project_line
 
 SELECTED_COLOR = np.array([0, 255, 0], dtype=np.float32)
 OTHER_COLOR = np.array([0, 120, 255], dtype=np.float32)
@@ -35,6 +36,50 @@ def overlay_masks(image, masks, selected=None, offset=(0, 0), alpha=0.5):
         color = (0, 255, 0) if i == selected else (0, 120, 255)
         cv2.drawContours(out, contours, -1, color, 2, offset=(x, y))
     return out
+
+
+def draw_table(image, table, rotation, translation, K):
+    """Draw the table into a copy of the color image taken from the given camera pose.
+
+    Blue area: visible table; green: free edges, the closest one to the object thick; red: other
+    edges. Returns (image, whether a part of the table lies outside of it).
+    """
+    out = image.copy()
+    h, w = image.shape[:2]
+
+    def lines(points, closed=False):
+        # Fixed-point pixels, limited to what OpenCV can handle
+        return [np.clip(line * 8, -2 ** 28, 2 ** 28).round().astype(np.int32)
+                for line in project_line(points, rotation, translation, K, closed)]
+
+    area = lines(table.polygon, closed=True)
+    if area:
+        cv2.fillPoly(out, area, (60, 140, 255), cv2.LINE_AA, 3)
+        out = cv2.addWeighted(out, 0.3, image, 0.7, 0)
+    nearest = table.nearest_edge
+    for edge in sorted(table.edges, key=lambda edge: edge.kind == FREE):
+        color = (0, 255, 0) if edge.kind == FREE else (255, 0, 0)
+        cv2.polylines(out, lines([edge.start, edge.end]), False, color,
+                      6 if edge is nearest else 2, cv2.LINE_AA, 3)
+    corners = (table.polygon - translation) @ rotation
+    uvw = corners @ np.asarray(K).T
+    visible = (corners[:, 2] > 0) & (uvw[:, :2] >= 0).all(axis=1) & (
+        uvw[:, :2] <= uvw[:, 2:] * (w - 1, h - 1)).all(axis=1)
+    return out, not visible.all()
+
+
+def describe_table(table):
+    longer, shorter = table.extent
+    text = f'Table {table.height:.3f} m high, {longer:.2f} x {shorter:.2f} m visible | '
+    nearest = table.nearest_edge
+    if nearest is None:
+        text += 'NO FREE EDGE'
+    else:
+        text += f'object {nearest.distance(table.object_position):.3f} m from the free edge'
+    count = {kind: sum(edge.kind == kind for edge in table.edges)
+             for kind in (FREE, BLOCKED, UNKNOWN)}
+    return (f'{text} | edges: {count[FREE]} free, {count[BLOCKED]} at a wall or object, '
+            f'{count[UNKNOWN]} not fully seen')
 
 
 def draw_grasp(image, grasp):
@@ -268,6 +313,9 @@ class MainWindow(QMainWindow):
         self.shape_view.text = 'No shape image yet'
         self.prompt = QLineEdit()
         self.prompt.setPlaceholderText('Object prompt, e.g. "orange cube"')
+        self.search_button = QPushButton('Search view')
+        self.search_button.setToolTip(
+            'Tilt the Kinect down by 45 degrees to find objects on tables, then show live images')
         self.detect_button = QPushButton('Detect')
         self.detect_and_pick_button = QPushButton('Detect and pick')
         self.detect_and_pick_button.setToolTip(
@@ -331,6 +379,9 @@ class MainWindow(QMainWindow):
         self.joint_weight.setToolTip(
             'Joint movement cost: score points per degree of summed revolute-joint '
             'movement from the current arm position to a grasp candidate')
+        self.table_button = QPushButton('1 Find table')
+        self.table_button.setToolTip('Find the table below the detected object and its edges')
+        self.table_button.setEnabled(False)
         self.status = QLabel('Loading grasp model ...')
         self.status.setWordWrap(True)
 
@@ -341,13 +392,17 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         controls.addWidget(QLabel('Prompt:'))
         controls.addWidget(self.prompt, 1)
-        for button in (self.detect_button, self.detect_and_pick_button,
+        for button in (self.search_button, self.detect_button, self.detect_and_pick_button,
                        self.move_button, self.pick_button,
                        self.release_button, self.reset_button,
                        self.stop_button, self.live_button):
             controls.addWidget(button)
         controls.addWidget(QLabel('Grasp model:'))
         controls.addWidget(self.grasp_model)
+        steps = QHBoxLayout()
+        steps.addWidget(QLabel('Object on a table:'))
+        steps.addWidget(self.table_button)
+        steps.addStretch(1)
         shape_controls = QHBoxLayout()
         shape_controls.addWidget(QLabel('Contour eps:'))
         shape_controls.addWidget(self.contour_epsilon)
@@ -361,6 +416,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout()
         layout.addLayout(views, 1)
         layout.addLayout(controls)
+        layout.addLayout(steps)
         layout.addLayout(shape_controls)
         layout.addWidget(self.status)
         central = QWidget()
@@ -375,9 +431,11 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self._on_failed)
         self.worker.stopped.connect(self._on_stopped)
 
+        self.search_button.clicked.connect(self._search_view)
         self.detect_button.clicked.connect(self._detect)
         self.detect_and_pick_button.clicked.connect(self._detect_and_pick)
         self.prompt.returnPressed.connect(self._detect)
+        self.table_button.clicked.connect(self._find_table)
         self.move_button.clicked.connect(self._move)
         self.pick_button.clicked.connect(self._pick)
         self.release_button.clicked.connect(self._release)
@@ -423,6 +481,8 @@ class MainWindow(QMainWindow):
     def _live(self):
         self.frozen = False
         self.wrist_frozen = False
+        self.pipeline.clear_table()
+        self.table_button.setEnabled(False)
         self.move_button.setEnabled(False)
         self.pick_button.setEnabled(False)
         self._kinect_seq = self._wrist_seq = -1
@@ -444,6 +504,10 @@ class MainWindow(QMainWindow):
             return (0, 0, w, h)
         x, y, cw, ch = self.kinect_view.crop
         return (x, y, min(cw, w - x), min(ch, h - y))
+
+    def _search_view(self):
+        if self._run_motion('search view', self.pipeline.search_view):
+            self._live()
 
     def _detect(self):
         self._start_detection(automatic=False)
@@ -468,6 +532,7 @@ class MainWindow(QMainWindow):
                 return
             image = frame.image
         self.frozen = True
+        self.table_button.setEnabled(False)
         self.move_button.setEnabled(False)
         self.pick_button.setEnabled(False)
         self.kinect_view.set_image(image)
@@ -490,9 +555,14 @@ class MainWindow(QMainWindow):
             return
         hits = [i for i, m in enumerate(detection.masks) if m[y - cy, x - cx]]
         if hits and hits[0] != detection.selected:
+            self.table_button.setEnabled(False)
             self.move_button.setEnabled(False)
             self.pick_button.setEnabled(False)
             self.worker.run('select', lambda progress: self.pipeline.select(hits[0]))
+
+    def _find_table(self):
+        if self.worker.run('find table', self.pipeline.find_table):
+            self.table_button.setEnabled(False)
 
     def _move(self):
         if self._run_motion('move', self.pipeline.move_to_pregrasp_and_match,
@@ -596,6 +666,15 @@ class MainWindow(QMainWindow):
             text += ' | click another mask to select it'
         self._on_progress(text)
 
+    def _show_table(self, table):
+        detection = self.pipeline.detection
+        image = overlay_masks(detection.image, detection.masks, detection.selected,
+                              offset=detection.crop[:2])
+        image, outside = draw_table(image, table, *detection.camera_pose, detection.K)
+        self.kinect_view.set_image(image)
+        hint = ' | parts of the table are outside this image' if outside else ''
+        self._on_progress(describe_table(table) + hint)
+
     def _show_wrist(self, result, correspondence_only=False):
         correspondence, grasp, pick = result.correspondence, result.grasp, result.pick
         shape_result = getattr(result, 'shape_result', None)
@@ -683,6 +762,10 @@ class MainWindow(QMainWindow):
         if name in ('detect', 'select'):
             self._show_detection(result)
             self.move_button.setEnabled(result.targets is not None)
+            self.table_button.setEnabled(result.targets is not None)
+        elif name == 'find table':
+            self._show_table(result)
+            self.table_button.setEnabled(True)
         elif name in ('move', 'grasp'):
             self._show_wrist(result)
             self.move_button.setEnabled(True)
@@ -696,6 +779,8 @@ class MainWindow(QMainWindow):
         elif name == 'reset':
             self._live()
             self.status.setText('Arm at reset pose | Live view')
+        elif name == 'search view':
+            self.status.setText(f'Kinect tilted to {np.degrees(result):.0f} deg | Live view')
         elif name == 'load':
             self.status.setText('Ready. Drag a crop in the Kinect image, '
                                 'enter a prompt and press Detect.')
@@ -714,12 +799,18 @@ class MainWindow(QMainWindow):
         if name in ('detect', 'select') and detection is not None:
             self._show_detection(detection)
             self.move_button.setEnabled(detection.targets is not None)
+        elif name == 'find table':
+            self._show_detection(detection)
+            self.table_button.setEnabled(True)
+            self.status.setText(f'{name} failed: {error}')
         elif name in ('move', 'pick'):
             self.move_button.setEnabled(detection is not None and detection.targets is not None)
 
     def _on_stopped(self, message):
         # A partial move makes the old stereo views unsuitable for another pick.
         self.pipeline.wrist = self.pipeline.pick_pose = None
+        self.pipeline.clear_table()
+        self.table_button.setEnabled(False)
         self.stop_button.setEnabled(False)
         self.detect_and_pick_button.setEnabled(True)
         self.move_button.setEnabled(False)

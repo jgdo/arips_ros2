@@ -8,7 +8,13 @@ install(DIRECTORY launch config urdf worlds
 )
 
 install(PROGRAMS scripts/reset_door_test.py scripts/check_docking.py
+  scripts/sample_grasp_poses.py scripts/show_markers.py
   DESTINATION lib/${PROJECT_NAME}
 )
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_sample_grasp_poses test/test_sample_grasp_poses.py)
+endif()
 
 ament_package()

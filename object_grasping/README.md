@@ -55,14 +55,37 @@ ros2 run object_grasping correspondence_node
 ros2 run object_grasping grasp_ui --ros-args -p pregrasp_offset:=0.1
 ```
 
+### In Gazebo
+
+```bash
+ros2 launch arips_gazebo startup.launch.py world:=lu
+ros2 launch arips_gazebo grasping.launch.py   # detection_node, grasp_ui, show_markers.py
+ros2 run arips_gazebo sample_grasp_poses.py          # list test poses
+ros2 run arips_gazebo sample_grasp_poses.py --go 0   # teleport the robot to pose 0
+```
+
+Then click **Search view**, enter `green cube`, click **Detect** and then **1 Find table**.
+This needs neither Nav2 nor MoveIt. `show_markers.py` shows the table edges in the Gazebo
+window too. The simulated robot has no wrist camera, so the steps after the detection do
+not work there.
+
 ## UI workflow
 
 1. Click **Reset arm** if the arm obstructs the Kinect view. It first
    releases (opens) the claw, then moves the arm to the reset pose. Both
    camera feeds return to live view when the reset completes.
-2. Optionally drag a crop rectangle on the Kinect image (helps for small
+2. For an object on a table in front of the robot, click **Search view**. It tilts the
+   Kinect to 45° down, waits until it is still and returns to live view. **Detect** itself
+   never tilts the Kinect.
+   Optionally drag a crop rectangle on the Kinect image (helps for small
    objects), enter an object prompt (e.g. `tape`), and click **Detect**. If
    multiple instances are returned, click another mask to select it.
+   Click **1 Find table** after a detection to find the table under the selected object. It
+   uses the full view of the depth camera, also where the color image or the crop ends. The
+   image and the markers show the edges: green is free, red is a wall or another object, or
+   not fully seen; the thick line is the free edge nearest to the object. The status line
+   gives the height, the visible size and the distance from the object to that edge.
+   Nothing moves. If the object has moved since the detection, detect again.
 3. Click **Move to pre-grasp** to capture the two `xyz_stereo` wrist views,
    match the object in the wrist image via `/match_correspondence`, predict a
    grasp and compute the 3D `/object_grasping/pick_pose`. If the requested
@@ -97,9 +120,9 @@ result becomes available. If a stage fails, the UI keeps the completed
 overlays, reports the error and skips the remaining stages.
 
 Click **Stop** to interrupt **Detect and pick**, **Move to pre-grasp**,
-**Pick**, **Release**, or **Reset arm**. This skips any remaining steps,
-cancels this UI's active MoveIt goal, or commands a moving claw to hold its
-measured position. The button does not stop motions started by other nodes.
+**Pick**, **Release**, **Reset arm**, or **Search view**. This skips any remaining
+steps, cancels this UI's active MoveIt goal, or commands a moving claw or Kinect
+to hold its measured position. The button does not stop motions started by other nodes.
 
 ## Key parameters
 
@@ -118,7 +141,12 @@ measured position. The button does not stop motions started by other nodes.
   `shape_center_weight` (`1.0`), `shape_joint_weight` (`0.25`)),
   `pregrasp_offset` (`0.10`),
   `pregrasp_min_offset` (`0.05`), `pregrasp_yaw`,
+  `search_tilt` (`-0.785`, Kinect tilt of **Search view** in rad),
   `stereo_offset`, `claw_open`, `claw_closed`, and camera/MoveIt topic names.
+  **1 Find table** reads the depth camera's own view: `table_source` is `cloud` (default;
+  organized cloud on `table_cloud_topic`, `/kinect/points2`) or `depth` (undistorted depth
+  image on `table_depth_topic` with `table_info_topic`, used in Gazebo). The edges are
+  published on `~/table_markers` in `base_link`.
 
 ## Tests
 

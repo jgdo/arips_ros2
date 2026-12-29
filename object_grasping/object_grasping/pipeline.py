@@ -17,6 +17,7 @@ from object_grasping.geometry import (
     mask_to_points, points_in_mask, transform_points)
 from object_grasping.ros_interface import RosError, check_stop, tool_down_offset
 from object_grasping.scara_ik import select_common_branch, select_stereo_plan
+from object_grasping.table import TableError, find_table
 
 
 @dataclass
@@ -33,6 +34,8 @@ class Detection:
     selected: int = 0
     targets: object = None
     yaw: float = 0.0
+    points: np.ndarray = None  # Nx3 points of the selected object in the base frame
+    camera_pose: tuple = None  # (R, t) of camera_frame in the base frame
 
     @property
     def crop_image(self):
@@ -86,6 +89,7 @@ class GraspPipeline:
             self.shape_joint_weight = 0.25
         self.shape_center_weight = self._shape_param('shape_center_weight', 1.0)
         self.detection = None
+        self.table = None  # table.Table the detected object stands on
         self.wrist = None  # WristView of the last pre-grasp move
         self.pick_pose = None
         self.pregrasp_height_lowered = False
@@ -347,8 +351,14 @@ class GraspPipeline:
             self.wrist = None
             self.pick_pose = None
 
+    def search_view(self, progress=lambda text: None, stop=None):
+        """Tilt the Kinect so that it sees tables and objects in front of the robot."""
+        progress('Tilting the Kinect ...')
+        return self.node.tilt_kinect(self.node.p('search_tilt'), stop=stop)
+
     def detect(self, image, crop, prompt, progress=lambda text: None, stop=None):
         """Segment prompt in the crop (x, y, w, h) of the frozen image and compute targets."""
+        self.clear_table()
         self.detection = None
         self.wrist = self.pick_pose = None
         check_stop(stop)
@@ -380,6 +390,7 @@ class GraspPipeline:
     def select(self, index):
         """Use instance index as the object and (re)compute and publish its grasp targets."""
         self.wrist = self.pick_pose = None
+        self.clear_table()
         detection = self.detection
         detection.selected = index
         detection.targets = None
@@ -390,13 +401,42 @@ class GraspPipeline:
             raise RosError('The selected mask has no valid depth')
         rotation, translation = self.node.lookup(p('base_frame'), detection.camera_frame,
                                                  detection.stamp)
+        detection.camera_pose = rotation, translation
+        detection.points = transform_points(points, rotation, translation)
         detection.targets = compute_grasp_targets(
-            transform_points(points, rotation, translation),
-            z_percentile=p('z_percentile'), pregrasp_offset=p('pregrasp_offset'))
+            detection.points, z_percentile=p('z_percentile'), pregrasp_offset=p('pregrasp_offset'))
         detection.yaw = p('pregrasp_yaw')
         self.node.publish_targets(detection.targets.preliminary, detection.targets.pre_grasp,
                                   detection.yaw)
         return detection
+
+    def clear_table(self):
+        if self.table is not None:
+            self.table = None
+            self.node.publish_table(None)
+
+    def find_table(self, progress=lambda text: None):
+        """Find the table below the detected object in a new image of the depth camera.
+
+        The robot must not have moved since the detection; everything is in the base frame.
+        """
+        self.clear_table()
+        detection = self.detection
+        if detection is None or detection.targets is None:
+            raise RosError('Detect an object first')
+        progress('Waiting for the depth camera ...')
+        points, header = self.node.grab_point_image()
+        rotation, translation = self.node.lookup(
+            self.node.p('base_frame'), header.frame_id, header.stamp)
+        progress('Finding the table ...')
+        try:
+            table = find_table(transform_points(points, rotation, translation),
+                               detection.points, translation)
+        except TableError as error:
+            raise RosError(str(error)) from error
+        self.table = table
+        self.node.publish_table(table)
+        return table
 
     def _move_joints_and_settle(self, joints, what, settle_s, elbow_sign=None, stop=None):
         self.node.move_joints(joints, what, elbow_sign=elbow_sign, stop=stop)

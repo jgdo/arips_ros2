@@ -31,12 +31,15 @@ from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState, Poin
 from std_msgs.msg import Float64MultiArray, String
 from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformException, TransformListener
+from visualization_msgs.msg import Marker, MarkerArray
 
 from object_grasping.correspondence import Correspondence
-from object_grasping.geometry import quaternion_to_matrix
-from object_grasping.msg_utils import image_msg_to_mask, mask_to_image_msg, rgb_to_image_msg
+from object_grasping.geometry import depth_to_meters, quaternion_to_matrix
+from object_grasping.msg_utils import (
+    cloud_msg_to_point_image, image_msg_to_mask, mask_to_image_msg, rgb_to_image_msg)
 from object_grasping.scara_ik import ScaraKinematics, elbow_sign_of
 from object_grasping.segmentation import Segmentation
+from object_grasping.table import FREE, depth_to_point_image
 
 
 class RosError(Exception):
@@ -148,9 +151,17 @@ class _LatestCompressed:
         return self._decoded[1]
 
     def wait_received_after(self, t, timeout):
+        return self._wait_until(lambda: self._received >= t, timeout)
+
+    def wait_taken_after(self, stamp, timeout):
+        """Newest frame once its header stamp is later than stamp, None on timeout."""
+        after = Time.from_msg(stamp)
+        return self._wait_until(lambda: Time.from_msg(self._msg.header.stamp) > after, timeout)
+
+    def _wait_until(self, ready, timeout):
         deadline = time.monotonic() + timeout
         with self._lock:
-            while self._msg is None or self._received < t:
+            while self._msg is None or not ready():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
@@ -165,6 +176,12 @@ class GraspNode(Node):
             ('kinect_image_topic', '/kinect/rgb/image_raw/compressed'),
             ('kinect_depth_topic', '/kinect/depth_to_rgb/image_raw'),
             ('kinect_info_topic', '/kinect/depth_to_rgb/camera_info'),
+            # Full view of the depth camera for finding the table: 'cloud' (organized points,
+            # lens distortion already handled) or 'depth' (undistorted depth image and info)
+            ('table_source', 'cloud'),
+            ('table_cloud_topic', '/kinect/points2'),
+            ('table_depth_topic', '/kinect/depth/image_raw'),
+            ('table_info_topic', '/kinect/depth/camera_info'),
             # must be rectified: grasp pixels are turned into rays with the info's P matrix
             ('wrist_image_topic', '/wrist_cam/image_rect/compressed'),
             ('wrist_info_topic', '/wrist_cam/camera_info'),
@@ -182,6 +199,14 @@ class GraspNode(Node):
             ('claw_open', 0.4),
             ('claw_closed', 0.0),
             ('claw_timeout_s', 3.0),
+            ('kinect_command_topic', '/kinect_forward_position_controller/commands'),
+            ('kinect_joint', 'kinect_joint'),
+            # Kinect tilt [rad], negative looks down: 45 deg to search for objects, straight
+            # down (the joint limit) when docked at a table
+            ('search_tilt', -math.pi / 4.0),
+            ('docked_tilt', -math.pi / 2.0),
+            ('tilt_tolerance', 0.03),
+            ('tilt_timeout_s', 5.0),
             # tool heights relative to the pick pose: approach/retreat above, grasp below
             ('pick_approach', 0.03),
             ('pick_depth', 0.01),
@@ -209,6 +234,7 @@ class GraspNode(Node):
             ('execution_timeout_s', 60.0),
             ('server_wait_timeout_s', 5.0),
             ('tf_timeout_s', 1.0),
+            ('kinect_timeout_s', 3.0),
             ('depth_timeout_s', 3.0),
             ('wrist_timeout_s', 3.0),
             ('z_percentile', 95.0),
@@ -258,6 +284,7 @@ class GraspNode(Node):
         self._joint_lock = threading.Condition()
         self._joint_positions = {}
         self._claw = (None, 0.0)  # (position, time.monotonic() of the joint state)
+        self._kinect_tilt = (None, 0.0, None)  # like _claw, plus the stamp of the joint state
 
         self.create_subscription(CompressedImage, self.p('kinect_image_topic'), self.kinect.put,
                                  qos_profile_sensor_data, callback_group=self._cb)
@@ -270,6 +297,8 @@ class GraspNode(Node):
         self.create_subscription(JointState, '/joint_states', self._on_joint_states, 10,
                                  callback_group=self._cb)
         self.claw_pub = self.create_publisher(Float64MultiArray, self.p('claw_command_topic'), 1)
+        self.kinect_pub = self.create_publisher(
+            Float64MultiArray, self.p('kinect_command_topic'), 1)
         self.create_subscription(
             String, self.p('urdf_topic'), self._on_urdf,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
@@ -285,6 +314,12 @@ class GraspNode(Node):
         self.preliminary_pub = self.create_publisher(PoseStamped, '~/preliminary_pose', 1)
         self.pre_grasp_pub = self.create_publisher(PoseStamped, '~/pre_grasp_pose', 1)
         self.pick_pub = self.create_publisher(PoseStamped, '~/pick_pose', 1)
+        # Latched for viewers that start later. The first message removes the markers of a
+        # previous run.
+        self.table_pub = self.create_publisher(
+            MarkerArray, '~/table_markers',
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.publish_table(None)
         self._stereo_clients = [
             self.create_client(Empty, self.p(name), callback_group=self._cb)
             for name in ('stereo_first_service', 'stereo_second_service')]
@@ -319,6 +354,9 @@ class GraspNode(Node):
         joint = self.p('claw_joint')
         if joint in msg.name:
             self._claw = (msg.position[msg.name.index(joint)], now)
+        joint = self.p('kinect_joint')
+        if joint in msg.name:
+            self._kinect_tilt = (msg.position[msg.name.index(joint)], now, msg.header.stamp)
 
     def _on_urdf(self, msg):
         with self._scara_lock:
@@ -380,23 +418,50 @@ class GraspNode(Node):
 
     def grab_depth(self):
         """Subscribe to the depth topic until one image arrives; returns (depth, header)."""
+        msg = self._grab(Image, self.p('kinect_depth_topic'))
+        return self._bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough'), msg.header
+
+    def grab_point_image(self):
+        """New HxWx3 point image of the whole depth camera view in its own frame; returns
+        (points, header)."""
+        source = self.p('table_source')
+        try:
+            if source == 'cloud':
+                msg = self._grab(PointCloud2, self.p('table_cloud_topic'))
+                return cloud_msg_to_point_image(msg), msg.header
+            if source == 'depth':
+                info = self._grab(CameraInfo, self.p('table_info_topic'))
+                if any(info.d):
+                    raise RosError(f'{self.p("table_depth_topic")} has lens distortion, '
+                                   'use table_source "cloud"')
+                msg = self._grab(Image, self.p('table_depth_topic'))
+                if (msg.width, msg.height) != (info.width, info.height):
+                    raise RosError(f'{self.p("table_info_topic")} does not fit the depth image')
+                depth = self._bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+                K = np.array(info.k, dtype=np.float64).reshape(3, 3)
+                return depth_to_point_image(depth_to_meters(depth), K), msg.header
+        except ValueError as error:
+            raise RosError(str(error)) from error
+        raise RosError(f'Unknown table_source "{source}", use "cloud" or "depth"')
+
+    def _grab(self, message_type, topic):
+        """Subscribe to a camera topic until one message arrives."""
         received = threading.Event()
         holder = {}
 
-        def on_depth(msg):
+        def on_message(msg):
             if not received.is_set():
                 holder['msg'] = msg
                 received.set()
 
-        sub = self.create_subscription(Image, self.p('kinect_depth_topic'), on_depth,
+        sub = self.create_subscription(message_type, topic, on_message,
                                        qos_profile_sensor_data, callback_group=self._cb)
         try:
             if not received.wait(self.p('depth_timeout_s')):
-                raise RosError(f'No depth image on {self.p("kinect_depth_topic")}')
+                raise RosError(f'No {message_type.__name__} on {topic}')
         finally:
             self.destroy_subscription(sub)
-        msg = holder['msg']
-        return self._bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough'), msg.header
+        return holder['msg']
 
     def lookup(self, target, source, stamp=None):
         """Return (R, t) of source in target, at stamp if available, else the latest."""
@@ -510,6 +575,26 @@ class GraspNode(Node):
 
     def publish_pick(self, position, yaw):
         self.pick_pub.publish(self.tool_pose(position, yaw))
+
+    def publish_table(self, table):
+        """Show the table edges: free ones green, others red, the closest free one thick.
+        None removes the markers."""
+        markers = [Marker(action=Marker.DELETEALL)]
+        for i, edge in enumerate(table.edges if table is not None else []):
+            marker = Marker(ns='table_edges', id=i, type=Marker.CUBE, action=Marker.ADD)
+            center, along = (edge.start + edge.end) / 2, edge.end - edge.start
+            yaw = math.atan2(along[1], along[0])
+            marker.pose = self._pose(
+                center, (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))).pose
+            marker.scale.x = edge.length
+            marker.scale.y = marker.scale.z = 0.03 if edge is table.nearest_edge else 0.012
+            marker.color.r, marker.color.g = (0.0, 1.0) if edge.kind == FREE else (1.0, 0.0)
+            marker.color.a = 1.0
+            markers.append(marker)
+        for marker in markers:
+            marker.header.frame_id = self.p('base_frame')
+            marker.header.stamp = self.get_clock().now().to_msg()
+        self.table_pub.publish(MarkerArray(markers=markers))
 
     # ---- arm ----------------------------------------------------------------------------
 
@@ -820,6 +905,48 @@ class GraspNode(Node):
         current, _ = self._claw
         if current is None:
             raise RosError(f'No {self.p("claw_joint")} position on /joint_states')
+        return current
+
+    def tilt_kinect(self, tilt, still_s=0.3, stop=None):
+        """Tilt the Kinect to tilt [rad], wait until it has arrived and is still and an image
+        taken afterwards is there, so that later detections cannot use an older one."""
+        if self.kinect_pub.get_subscription_count() == 0:
+            raise RosError(f'Nobody listens on {self.p("kinect_command_topic")}')
+        joint = self.p('kinect_joint')
+        start = time.monotonic()
+        command = Float64MultiArray(data=[float(tilt)])
+        if stop is None:
+            self.kinect_pub.publish(command)
+        else:
+            stop.dispatch(self.kinect_pub.publish, command)
+        deadline = start + self.p('tilt_timeout_s')
+        last, last_change = None, start
+        try:
+            while True:
+                check_stop(stop)
+                current, received, stamp = self._kinect_tilt
+                fresh = current is not None and received > start
+                if fresh:
+                    if last is None or abs(current - last) > 0.002:
+                        last, last_change = current, received
+                    elif (abs(current - tilt) <= self.p('tilt_tolerance')
+                          and received - last_change >= still_s):
+                        break
+                if time.monotonic() > deadline:
+                    if not fresh:
+                        raise RosError(f'No {joint} position on /joint_states')
+                    raise RosError(f'The Kinect did not reach {math.degrees(tilt):.0f} deg, '
+                                   f'{joint} is at {math.degrees(current):.0f} deg')
+                time.sleep(0.02)
+        except StopRequested as error:
+            current, received, _ = self._kinect_tilt
+            if current is None or time.monotonic() - received > 1.0:
+                raise StopRequested(
+                    'Kinect stop unconfirmed: no fresh joint state') from error
+            self.kinect_pub.publish(Float64MultiArray(data=[float(current)]))
+            raise
+        if self.kinect.wait_taken_after(stamp, self.p('kinect_timeout_s')) is None:
+            raise RosError(f'No image on {self.p("kinect_image_topic")} after tilting the Kinect')
         return current
 
     def move_reset(self, stop=None):
