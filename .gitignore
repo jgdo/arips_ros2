@@ -8,6 +8,8 @@
 *.lo
 *.o
 *.obj
+# Meshes of the simulated world, not build output
+!/arips_gazebo/media/*.obj
 
 # Precompiled Headers
 *.gch
