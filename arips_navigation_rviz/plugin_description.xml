@@ -1,0 +1,12 @@
+<library path="arips_navigation_rviz">
+  <class name="arips_navigation_rviz/NavigationPanel"
+         type="arips_navigation_rviz::NavigationPanel"
+         base_class_type="rviz_common::Panel">
+    <description>Shows whether a navigation is running and cancels it.</description>
+  </class>
+  <class name="arips_navigation_rviz/NavigateToPoseTool"
+         type="arips_navigation_rviz::NavigateToPoseTool"
+         base_class_type="rviz_common::Tool">
+    <description>Cancels the running navigation and drives to a pose drawn on the map.</description>
+  </class>
+</library>

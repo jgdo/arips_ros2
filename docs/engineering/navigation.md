@@ -289,6 +289,22 @@ still read `/dscan`.
   together. Restamping keeps TF current even if localization stalls, so check
   scan freshness separately.
 
+## Replacing a running goal
+
+To stop a running `NavigateToPose` goal before starting another, wait until it
+has ended before sending the new one. While the old goal is canceling, the Nav2
+action server stores a new goal as pending. `is_cancel_requested()` then looks
+only at the pending goal, so the cancel is ignored and the behavior tree runs on
+with the new goal. If the cancel was seen first, `terminate_all()` ends both.
+[`NavigationClient`](../../arips_navigation_rviz/src/navigation_client.cpp)
+implements the sequence for RViz, using the action's status topic because it also
+reports the goals of other clients.
+
+RViz spins its node for at most 10 ms per frame and handles action responses
+last. In Stage, display topics delayed them by up to 10 s while driving, so a
+cancel that waits for a response came seconds late. An RViz plugin with an action
+client needs its own callback group and executor.
+
 ## Diagnosing GeoSegment convergence
 
 For the [segment launch](../../arips_controller/launch/stage_segments.launch.py),

@@ -157,7 +157,7 @@ ros2 launch arips_controller stage_segments.launch.py gui:=false rviz:=true
 ```
 
 This starts Stage, its map and localization, the planner, the segment
-controller and the BT navigator. Use **Nav2 Goal** in RViz or send a
+controller and the BT navigator. Use **Navigate to pose** in RViz or send a
 `NavigateToPose` action. For a separately running Stage, set
 `start_stage:=false` and start RViz with the Stage configuration separately.
 Run only one navigation launch at a time. For external Stage, leave `use_sim_time` at its default of true.
@@ -187,7 +187,7 @@ of the wheel center. To hide labels and connecting lines, disable the
 `segment_ids` and `leaders` marker namespaces.
 
 With no active goal, send `/plan_goal` to see the first predicted arcs.
-For interactive stepping, pause and send a **Nav2 Goal**. While paused,
+For interactive stepping, pause and send a **Navigate to pose** goal. While paused,
 the display recomputes from the current pose without issuing commands.
 Step runs the selected count and refreshes the prediction. Replanning,
 new obstacles and changed progress can alter the predicted sequence.
@@ -197,7 +197,7 @@ new obstacles and changed progress can alter the predicted sequence.
 The Stage RViz configuration opens **Arips Controller Debugging** with
 `rviz:=true`. The panel switches to GeoSegment diagnostics when it discovers
 the segment server's publisher. It updates while the controller is active,
-including while idle or paused. During a **Nav2 Goal**, the panel shows the
+including while idle or paused. During a **Navigate to pose** goal, the panel shows the
 acknowledged arc ID, its progress and its nominal linear and angular commands.
 **Queue remaining** is nominal time at the latest acknowledged progress.
 **Controller** and **Preview** measure separate parts of the timer callback
