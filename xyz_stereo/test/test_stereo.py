@@ -163,17 +163,19 @@ def test_colors_come_from_first_image_pixels():
         assert (result.colors == first[v, u]).all(axis=1).mean() > 0.99
 
 
-def test_parts_fixed_to_the_camera_are_dropped():
+@pytest.mark.parametrize(("method", "blackout"), [
+    ("flow", True), ("sgbm", True), ("sgbm", False)])
+def test_parts_fixed_to_the_camera_are_dropped(method, blackout):
     t = np.array([-0.03, 0.0, 0.0])
     first, second = scene(np.eye(3), t)
     # A textured "gripper" that does not move in the image.
     gripper = np.random.default_rng(5).integers(0, 256, size=(80, 100, 3), dtype=np.uint8)
     gripper = cv2.GaussianBlur(gripper, (0, 0), 1.5)
     first[80:160, 20:120] = second[80:160, 20:120] = gripper
-    for method in ("flow", "sgbm"):
-        result = reconstruct(first, second, K, np.eye(3), t, method=method, num_disparities=128)
-        assert len(result.points) > 10_000
-        assert not np.isfinite(result.depth[90:150, 30:110]).any()
+    result = reconstruct(first, second, K, np.eye(3), t, method=method, blackout=blackout,
+                         num_disparities=128)
+    assert len(result.points) > 10_000
+    assert not np.isfinite(result.depth[90:150, 30:110]).any()
 
 
 def test_depth_limit_filters_far_plane():

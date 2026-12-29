@@ -96,6 +96,11 @@ recorder log for failures: `std_srvs/srv/Empty` cannot report them to the caller
 - `s2m2` only: `tensorrt` (default `true`) runs the network as a TensorRT
   engine if TensorRT is installed, see below.
 - `refine_pose` (default `true`): correct the TF pose from image matches.
+- `s2m2`, `sgbm`: `blackout` (default `true`) paints camera-fixed parts black
+  before matching. They are removed from the cloud either way. Keep it on for the
+  real wrist camera: without it, 1 of 5 recorded pairs failed. The simulation
+  turns it off, because its plain gripper is recognized only in part, which gave a
+  flat object or a far-away cloud in 3 of 14 pairs, and none without blackout.
 - `max_depth` defaults to 30.0 meters along the first camera's optical Z axis.
 - `raft`, `flow`: `min_parallax_deg` (default 0.5) drops points whose two
   viewing rays are nearly parallel, e.g. near the epipole.

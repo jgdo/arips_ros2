@@ -326,7 +326,7 @@ def reconstruct(
     first, second, k, rotation, translation, *, method="flow", learned=None,
     refine_pose_from_images=True, max_depth=30.0, min_parallax_deg=0.5,
     consistency_px=1.0, epipolar_px=1.0, static_px=1.5,
-    num_disparities=256, block_size=5, stereo_size=(960, 608),
+    num_disparities=256, block_size=5, stereo_size=(960, 608), blackout=True,
 ):
     """Reconstruct the first view of two undistorted BGR images of one camera.
 
@@ -335,6 +335,7 @@ def reconstruct(
     `stereo_size`: (width, height) of the rectified images `s2m2` matches.
     Pixels that stay put in the image although the camera moved (`static_px`)
     belong to something mounted on the camera, e.g. a gripper, and are dropped.
+    `blackout`: also paint them black in the images `s2m2` and `sgbm` match.
     """
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}")
@@ -410,9 +411,11 @@ def reconstruct(
             depth = flow_depth(flow, good, r_fit, t_fit)
         else:
             # What is mounted on the camera contradicts the scene's geometry and
-            # misleads the matcher, so it is blacked out in both views.
+            # misleads the matcher, so it is blacked out in both views. A large
+            # black area can mislead it as well, see the README.
             hidden = _grow_static(static)
-            left, right = rectification.warp(*(np.where(hidden[..., None], np.uint8(0), image)
+            painted = hidden & blackout
+            left, right = rectification.warp(*(np.where(painted[..., None], np.uint8(0), image)
                                                for image in (first, second)))
             if method == "s2m2":
                 disparity, valid = learned.disparity(left, right)

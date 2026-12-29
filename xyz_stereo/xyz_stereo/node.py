@@ -111,6 +111,7 @@ class StereoCloudNode(Node):
             "stereo_size": [960, 608],
             "tensorrt": True,
             "refine_pose": True,
+            "blackout": True,
             "max_depth": 30.0,
             "min_parallax_deg": 0.5,
             "flow_consistency_px": 1.0,
@@ -139,6 +140,7 @@ class StereoCloudNode(Node):
             raise ValueError("stereo_size must be [width, height] in multiples of 32")
         self.options = {
             "refine_pose_from_images": config["refine_pose"],
+            "blackout": config["blackout"],
             "max_depth": config["max_depth"],
             "min_parallax_deg": config["min_parallax_deg"],
             "consistency_px": config["flow_consistency_px"],
