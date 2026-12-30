@@ -97,7 +97,8 @@ Current state:
 # Without this, the model answered a repeated command with the failure of the last one
 NEW_COMMAND = """
 Nothing has been done for this command yet. If the same failed in an earlier command, try it \
-again with the tools."""
+again with the tools. An object that was dropped on the robot can be on the table again: search \
+there."""
 
 
 def object_prompt(vision: bool = False) -> str:

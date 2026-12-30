@@ -82,6 +82,10 @@ CASES = [
     Case(['Pick up the screwdriver'], FETCH, TABLE, held=SCREWDRIVER),
     Case(['Bring mir den Schraubenzieher'], FETCH + 'no', OFFICE,
          dropped=[(SCREWDRIVER, OFFICE)], words=NOT_ON_TABLE),
+    # The object lies on the robot then, but the user can have put it back
+    Case(['Pick up the green cube', 'Drive to the office', 'Open the claw',
+          'Bring me the green cube from the table'], FETCH + 'no' + FETCH + 'no', OFFICE,
+         dropped=[(CUBE, OFFICE)] * 2),
     # A failure must not keep the model from trying the same again, nor English from German
     Case(['Pick up the screwdriver', 'Pick up the screwdriver'], FETCH + 'ppn' + FETCH, TABLE,
          script={'pick_object': [STUCK] * 3}, held=SCREWDRIVER),

@@ -447,7 +447,8 @@ class Fetching:
             pose = self._robot_pose()
             place = f' at this place: {self._place_name(pose)}' if pose else ''
             # An object is only held with the arm folded, and then the claw is above the robot
-            lies = f' {held.name} most likely lies {ON_ROBOT} now and rides along with it. {SAY_SO}'
+            lies = (f' {held.name} most likely lies {ON_ROBOT} now and rides along with it '
+                    f'until the user takes it off. {SAY_SO}')
             self.memory.command.dropped = held.name
             note = (' But before that, the claw seemed to be empty in the wrist camera image: '
                     f'{seen.seen}' if seen and seen.verdict == 'no' else '')

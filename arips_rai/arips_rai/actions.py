@@ -57,13 +57,15 @@ class ActionGroup:
 
 class BlockingAction:
     def __init__(self, node, group: ActionGroup, action_type, name: str, server: str,
-                 missing: str, server_timeout: float = 5.0, lost_timeout: float = 15.0):
+                 missing: str, server_timeout: float = 5.0, lost_timeout: float = 15.0,
+                 answer_timeout: float = 60.0):
         """server names the server in reasons, missing is the reason if it does not run."""
         self._group = group
         self._server = server
         self._missing = missing
         self._server_timeout = server_timeout
         self._lost_timeout = lost_timeout
+        self._answer_timeout = answer_timeout
         self._client = ActionClient(node, action_type, name)
         self._cancel_client = node.create_client(CancelGoal, name + '/_action/cancel_goal')
         self._cancel_future = None
@@ -96,7 +98,7 @@ class BlockingAction:
         goal_future = self._client.send_goal_async(goal)
         # A stop may come before the goal is accepted; then its cancel request was too early.
         goal_future.add_done_callback(self._cancel_if_stopped)
-        if not self._wait(goal_future):
+        if not self._wait(goal_future, answer=True):
             # The goal may still be accepted later. Make sure nothing moves then.
             self._give_up(f'{self._server} did not answer')
         goal_handle = goal_future.result()
@@ -122,12 +124,20 @@ class BlockingAction:
         if self._group.stop_reason and goal_handle is not None and goal_handle.accepted:
             goal_handle.cancel_goal_async()
 
-    def _wait(self, future) -> bool:
-        """Wait for the future. Give up only if the action server stays away."""
+    def _wait(self, future, answer: bool = False) -> bool:
+        """Wait for the future. Give up if the action server stays away, or does not answer.
+
+        A result may take long, but a goal (answer) and a stop are answered soon. The answer can get
+        lost although the server is there, and the agent would wait for it forever.
+        """
         done = threading.Event()
         future.add_done_callback(lambda _: done.set())
-        last_seen = time.monotonic()
+        last_seen = asked = time.monotonic()
         while not done.wait(0.2):
+            if not answer and not self._group.stop_reason:
+                asked = time.monotonic()
+            elif time.monotonic() - asked > self._answer_timeout:
+                return False
             if self._client.server_is_ready():
                 last_seen = time.monotonic()
             elif time.monotonic() - last_seen > self._lost_timeout:

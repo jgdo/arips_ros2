@@ -21,8 +21,10 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # no
 from rai.agents.langchain.core import create_react_runnable  # noqa: E402
 from rai.communication.ros2 import ROS2Connector  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
+from rclpy.task import Future  # noqa: E402
 
 from arips_rai import agent, skills  # noqa: E402
+from arips_rai.actions import ActionGroup  # noqa: E402
 from arips_rai.fetching import Fetching, language_of  # noqa: E402
 from arips_rai.knowledge import KnowledgeBook  # noqa: E402
 from arips_rai.locations import LocationBook  # noqa: E402
@@ -272,7 +274,7 @@ def test_object_lost(setup, skill):
     setup.pick()
     setup.server.script = {skill: ['lost']}
     answers = setup.call('drive_back') + setup.call('open_claw')
-    assert 'lost' in answers and 'dropped' not in answers
+    assert 'lost' in answers and 'has dropped' not in answers
     assert setup.memory.held is None
 
 
@@ -468,6 +470,18 @@ def test_lost_server(ros):
             ros.connector.node, ros.navigator.group, server_timeout=2.0, lost_timeout=1.0)
     ros.fresh()
     assert 'arrived' in ros.call('navigate_to_location', location='hallway')
+
+
+def test_lost_answers(setup):
+    """The server is there, but its answer to the goal or its result after a stop never comes."""
+    group = ActionGroup()
+    action = SkillClient(setup.connector.node, group, answer_timeout=0.5)._actions['open_claw']
+    assert action._client.wait_for_server(timeout_sec=5.0)
+    start = time.monotonic()
+    assert not action._wait(Future(), answer=True)
+    threading.Timer(1.0, lambda: setattr(group, '_stop_reason', 'stop')).start()
+    assert not action._wait(Future())
+    assert 1.9 < time.monotonic() - start < 4.0
 
 
 @pytest.fixture

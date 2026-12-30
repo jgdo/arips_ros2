@@ -74,6 +74,10 @@
 - Asked for a tour of all places, the model once went round until the step limit. The prompt now
   lists the places reached in the command, and the number of drives is limited.
 - The evaluation with fake skills measures the decisions of the model, not grasping.
+- An answer of an action server can get lost although the server is there, for example after it was
+  restarted on a busy computer. The agent then waited forever, also after a stop.
+  [actions.py](../../arips_rai/arips_rai/actions.py) gives up after 60 s without an answer to a goal
+  or a stop, and cancels the goal.
 - A `CancelGoal` request without a goal id that arrives late cancels the first goal of the next
   command. `ActionGroup.start_run()` therefore waits for the answers to an earlier stop.
 - In YAML 1.1 (PyYAML) the key `on:` is read as `True`. The knowledge file uses `furniture:`.
