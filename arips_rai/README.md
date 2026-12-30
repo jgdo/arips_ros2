@@ -20,7 +20,9 @@ If the chat ends at once with "Port 8501 is not available", another program uses
 a different one with `port:=8511`. In a VS Code dev container this can be VS Code itself: it keeps
 forwarding the port of an earlier run until that is removed in its *Ports* view.
 
-In the simulation add `use_sim_time:=true`. With `start_llm:=false` an already running
+The simulation's `arips_gazebo startup.launch.py` already starts the agent with `ui:=ros`
+(`rai:=false` leaves it out), so do not launch it a second time there. Launched on its own in the
+simulation, add `use_sim_time:=true`. With `start_llm:=false` an already running
 `scripts/start_llm_server.sh` is used, so the agent can be restarted without loading the model.
 
 **Objects** need the object skill server. Without it the robot does not drive at all, because the

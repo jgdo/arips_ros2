@@ -8,7 +8,8 @@ setup(
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/object_grasping"]),
         ("share/object_grasping", ["package.xml"]),
-        ("share/object_grasping/launch", ["launch/object_skills.launch.py"]),
+        ("share/object_grasping/launch", ["launch/grasp_demo.launch.py",
+                                         "launch/object_skills.launch.py"]),
         ("share/object_grasping/scripts", ["scripts/setup_models.sh"]),
     ],
     install_requires=["setuptools"],

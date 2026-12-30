@@ -212,7 +212,7 @@ class GraspNode(Node):
             ('tilt_timeout_s', 5.0),
             # tool heights relative to the pick pose: approach/retreat above, grasp below
             ('pick_approach', 0.03),
-            ('pick_depth', 0.01),
+            ('pick_depth', 0.02),
             ('base_frame', 'base_link'),
             ('tool_frame', 'tool0'),
             ('map_frame', 'map'),

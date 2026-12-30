@@ -11,6 +11,10 @@ objects:
   prompt: green cube            # what the detection searches for, in English
   furniture: table
   position: [-0.30, -0.62]      # optional estimate, else the center of the furniture is used
+- names: [blue cube, blauer würfel]
+  prompt: blue cube            # what the detection searches for, in English
+  furniture: table
+  position: [-0.30, -0.62]      # optional estimate, else the center of the furniture is used
 - names: [screwdriver, schraubenzieher]
   prompt: red black screwdriver
   furniture: table

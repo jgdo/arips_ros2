@@ -42,9 +42,15 @@ source install/setup.bash
 
 ## Running
 
-Start the three nodes in separate terminals (with ROS 2 and `install/setup.bash`
-sourced). For real-robot operation, make sure the Kinect, rectified wrist
-camera, `move_group`, TF and `xyz_stereo` (`stereo_cloud`) are running.
+For real-robot operation, make sure the Kinect, rectified wrist camera,
+`move_group`, TF and `xyz_stereo` (`stereo_cloud`) are running. Then start all
+three nodes with one launch file (with ROS 2 and `install/setup.bash` sourced):
+
+```bash
+ros2 launch object_grasping grasp_demo.launch.py
+```
+
+Or start them in separate terminals:
 
 ```bash
 # 1. Text-prompted object detection service (/detect_object)
@@ -80,8 +86,8 @@ ros2 service call /component_manager/start_component \
 stereo pose** and **Move to pre-grasp** need MoveIt. The simulated wrist camera has the
 calibration of the real one, without lens distortion. Wrist matching and stereo are tested in
 simulation with the green cube on a textured table. **Pick** works there too, but the simulated
-grip is weak: the cube wobbles and sometimes drops. It grasps 3 mm lower than on the real robot
-(`pick_depth` in `grasping.launch.py`).
+grip is weak: the cube wobbles and sometimes drops. It uses the same `pick_depth`
+as the real robot (`0.02`, set in `grasping.launch.py`).
 
 ## UI workflow
 
@@ -237,7 +243,7 @@ ros2 action send_goal --feedback /object_skills/tilt_kinect \
   `pregrasp_min_offset` (`0.05`), `pregrasp_yaw`,
   `search_tilt` (`-0.785`, Kinect tilt of **Search view** in rad),
   `stereo_offset`, `claw_open`, `claw_closed`,
-  `pick_approach` (`0.03`) and `pick_depth` (`0.01`; tool height in m above and below the pick
+  `pick_approach` (`0.03`) and `pick_depth` (`0.02`; tool height in m above and below the pick
   pose), and camera/MoveIt topic names.
   **1 Find table** reads the depth camera's own view: `table_source` is `cloud` (default;
   organized cloud on `table_cloud_topic`, `/kinect/points2`) or `depth` (undistorted depth
