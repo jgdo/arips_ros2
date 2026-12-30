@@ -33,6 +33,7 @@ class CommandState:
     picks: int = 0
     moved: bool = False     # a drive was tried in this command
     drives: int = 0         # to named locations and saved places
+    dropped: str = ''       # object that the claw has let go
     reached: list[str] = field(default_factory=list)
     # Viewpoints tried per object
     tried: dict[str, list] = field(default_factory=dict)

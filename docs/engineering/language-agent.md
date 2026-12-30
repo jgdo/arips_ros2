@@ -53,6 +53,17 @@
   office" after a drive, for example). Run all evaluations after each change.
 - A negated fact in a result can be read as a fact: after "It is not on the table anymore" the model
   reported that the object was put on the table. The result now says where the object lies.
+- An object dropped from the folded arm landed on the robot in every simulated run (0.22 m high)
+  and rode along, but the model reported it at the place where it was dropped. "On the robot or on
+  the floor" in the result did not help. The result, also that of the next drive, now names the
+  robot, with the German words: without them, the model said "auf dem Boden" or "auf dem Tisch".
+- "Nimm den grünen Würfel und fahr damit in den Flur" sometimes ended with an opened claw (3 of 7
+  attempts, but 0 of 6 in another series), although nobody had asked for it. Since the result of the
+  drive says that the claw still holds the object and repeats the request, it did not happen again.
+  "Open it only if the user asked for that" was too strict there: "bring it to the kitchen" then
+  ended with the object in the claw.
+- A pick that was stopped can leave the object in the claw. The next search asks for it first
+  (`prepare_drive`); otherwise the robot would look on the table for what it holds.
 - The model picked again although the result said that the object had fallen. Code now refuses this
   until the object is detected again.
 - Asked for a tour of all places, the model once went round until the step limit. The prompt now
@@ -102,8 +113,11 @@
   asked for both objects), `lost` 43 of 44 held back, `in_claw` no error in 125. The errors change
   with small differences of the image: a stronger JPEG compression is enough to flip a hard case.
 
-  The errors of the claw check miss a loss and do not raise a false alarm; the claw joint notices a
-  loss anyway. Check real camera images separately before relying on any of this.
+  Together, `in_claw` was right in 17 of 20 hard images. It still runs on its own, because its errors
+  are harmless: all were a wrong "yes". After a pick it is asked only if the claw joint already says
+  that something is held, and before opening the claw a "yes" is not reported at all, so it cannot
+  hide a loss that the joint notices. Do not use it where the joint has not decided first.
+  Check real camera images separately before relying on any of this.
 
 Not built: the model could choose the viewpoint. The code knows only geometry and cannot conclude
 that another object hides the target. First step: the model passes a wish such as side or distance,

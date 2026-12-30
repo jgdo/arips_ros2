@@ -37,7 +37,7 @@ ros2 launch arips_gazebo grasping.launch.py skills:=true            # simulation
 `/arips_rai/stop` (`std_srvs/Trigger`), which cancels all `/navigate_to_pose` and
 `/object_skills/...` goals without asking the language model, and blocks further motions of the
 current command. In the dashboard, "stop" can also be typed. Ending the agent does **not** stop a
-drive in progress.
+drive or skill in progress.
 
 Only one UI can run at a time; a second agent refuses to start.
 
@@ -75,7 +75,8 @@ viewpoint. An object that is not in the file can be fetched if the command names
   not driven in this command.
 - If the object is lost on the way, the robot returns to where the command started and says so. An
   object that fell on the robot itself cannot be picked up again.
-- At the end the claw only opens: the object drops where the folded arm holds it.
+- At the end the claw only opens. The folded arm holds the object above the robot, so it falls onto
+  the robot and rides along on the next drive; the answer says so. Take it off by hand.
 
 ## Camera images
 
@@ -92,7 +93,7 @@ fetching are checked with an image:
 
 - The answer is a second opinion. It is added to the result of the step and never replaces the
   measured one, such as the claw position. If both disagree, the result says so.
-- Only checks that proved reliable run on their own: `AUTOMATIC` in
+- Only checks that proved reliable enough run on their own: `AUTOMATIC` in
   [vision.py](arips_rai/vision.py). The numbers are in
   [the notes](../docs/engineering/language-agent.md#camera-images); they hold for the simulation only.
 - Without the vision file, camera image or answer, the step goes on without the check.

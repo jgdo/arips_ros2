@@ -333,7 +333,7 @@ def test_drive_back_across_commands(setup):
     assert 'no single saved place' in setup.call('drive_back', place='P9')
     # The robot has not driven in this command: back to where it was before
     assert 'without a place goes to P2' in setup.fetching.describe_state()
-    assert setup.call('drive_back') == 'The robot arrived at P2 (at the table).'
+    assert setup.call('drive_back').startswith('The robot arrived at P2 (at the table).')
     assert setup.nav.position == pytest.approx((-0.7, -0.62))
     assert 'P1 (office)' in setup.call('drive_back', place='office')
 
@@ -382,6 +382,47 @@ def test_object_in_the_claw_after_a_stopped_pick(setup):
     assert 'unknown object' in setup.memory.describe()
     assert 'still holds an unknown object' in setup.call(
         'drive_to_viewpoint', object='screwdriver')
+
+
+def test_search_after_a_stopped_pick(setup):
+    """The object may be in the claw. Without asking, the robot would search for it on the table."""
+    setup.detect()
+    setup.call('dock_at_object')
+    setup.server.duration = 5.0
+    threading.Timer(0.3, setup.navigator.stop).start()
+    assert 'not known whether the claw holds green cube' in setup.call('pick_object')
+    setup.server.duration = 0.02
+    setup.server.held = 'green cube'    # stopped after closing the claw
+    setup.command('bring me the green cube')
+    calls = len(setup.server.calls)
+    assert 'the claw still holds green cube' in setup.call(
+        'drive_to_viewpoint', object='green cube')
+    assert setup.server.names[calls:] == ['prepare_drive']
+    assert setup.server.folded
+    # Nothing in the claw: the search goes on as usual, and nothing is asked twice
+    setup.call('open_claw')
+    setup.fetching._stopped_pick = 'green cube'
+    for _ in range(2):
+        assert 'stands at viewpoint' in setup.call('drive_to_viewpoint', object='green cube')
+    assert setup.server.names[calls:].count('prepare_drive') == 2
+
+
+def test_arriving_with_an_object(setup):
+    setup.command('take the cube to the hallway')
+    setup.pick()
+    answer = setup.call('navigate_to_location', location='hallway')
+    assert 'still holds green cube' in answer and '"take the cube to the hallway"' in answer
+    assert 'still holds' not in setup.call('drive_back')
+
+
+def test_dropped_object_lies_on_the_robot(setup):
+    setup.pick()
+    answer = setup.call('open_claw')
+    assert 'at the table' in answer and 'lies on top of the robot' in answer
+    # It is not where it was dropped after a drive
+    assert 'still lies on top of the robot' in setup.call('drive_back')
+    setup.command('next')
+    assert 'on top' not in setup.call('navigate_to_location', location='hallway')
 
 
 def test_busy_server_uses_no_attempt(setup):

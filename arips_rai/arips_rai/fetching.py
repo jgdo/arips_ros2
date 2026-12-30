@@ -24,6 +24,9 @@ ROBOT = 'arips_wheel_center'
 AT_LOCATION = 0.3  # [m]
 GIVE_UP = ('No attempts are left in this command. Call drive_back now, without any text. Tell the '
            'user only after that.')
+# In German, the model otherwise said that the object lies on the floor or the table
+ON_ROBOT = 'on top of the robot (German: "oben auf dem Roboter")'
+SAY_SO = 'Say so in your last answer.'
 TILT_DEG = {'table': -45.0, 'down': -90.0}
 
 
@@ -85,6 +88,7 @@ class Fetching:
         self._pose: Pose | None = None
         self._kinect = ''           # a key of TILT_DEG if known
         self._request = ''          # current command of the user
+        self._stopped_pick = ''     # object that may be in the claw since a stopped pick
 
     def start_command(self, text: str) -> None:
         self._request = text
@@ -153,7 +157,15 @@ class Fetching:
         self._moved()
         if arrived:
             command.reached.append(name)
-            return f'The robot arrived at {name}.{note}{self._lost_on_the_way(back)}'
+            dropped = (f' {command.dropped} most likely still lies {ON_ROBOT}. {SAY_SO}'
+                       if command.dropped else '')
+            text = f'The robot arrived at {name}.{note}{self._lost_on_the_way(back)}{dropped}'
+            if self.memory.held and not back:
+                # Without this, the model sometimes dropped the object without being asked to
+                text += (f' The claw still holds {self.memory.held.name}. Open it now if '
+                         'the user wanted the object to be brought or dropped here, else keep it. '
+                         f'The request of the user was: "{self._request}"')
+            return text
         return (f'The robot did not reach {name}: {reason}.{note} The rest of the request is '
                 'cancelled. Tell the user the reason.')
 
@@ -181,7 +193,9 @@ class Fetching:
                 self.memory.held = None
                 note = f' But the claw was already empty before the drive: {held.name} is lost.'
             elif not held and outcome.result.holding:
-                self.memory.held = HeldObject('an unknown object', 'an unknown place')
+                self.memory.held = HeldObject(
+                    self._stopped_pick or 'an unknown object', 'an unknown place')
+            self._stopped_pick = ''
         return outcome, note
 
     def _lost_on_the_way(self, back: bool) -> str:
@@ -242,6 +256,10 @@ class Fetching:
     # Finding the object
 
     def drive_to_viewpoint(self, name: str, place: str) -> str:
+        if self._stopped_pick:  # else it might search for what it holds
+            prepared, _ = self._prepare_drive()
+            if not prepared.ok:
+                return f'The robot did not move: {prepared.message}.'
         if self.memory.held:
             return (f'The robot did not move: the claw still holds {self.memory.held.name}. '
                     'It can only fetch one object at a time.')
@@ -391,6 +409,7 @@ class Fetching:
             return f'Not picked, no attempt used: {outcome.message}.'
         self._kinect = 'down'
         if self._navigator.group.stop_reason:
+            self._stopped_pick = name
             return (f'The pick did not finish: {outcome.message}. It is not known whether the '
                     f'claw holds {name}.')
         memory.command.picks += 1
@@ -421,14 +440,17 @@ class Fetching:
         if not outcome.ok:
             return f'The claw was not opened: {outcome.message}.'
         held, self.memory.held = self.memory.held, None
+        self._stopped_pick = ''
         dropped = outcome.result.was_holding
         if held and dropped:
             pose = self._robot_pose()
             place = f' at this place: {self._place_name(pose)}' if pose else ''
-            table = '' if self._docked else ' It lies on the robot or on the floor.'
+            # An object is only held with the arm folded, and then the claw is above the robot
+            lies = f' {held.name} most likely lies {ON_ROBOT} now and rides along with it. {SAY_SO}'
+            self.memory.command.dropped = held.name
             note = (' But before that, the claw seemed to be empty in the wrist camera image: '
                     f'{seen.seen}' if seen and seen.verdict == 'no' else '')
-            return f'The claw is open and has dropped {held.name}{place}.{table}{note}'
+            return f'The claw is open and has dropped {held.name}{place}.{lies}{note}'
         if held:
             return (f'The claw is open, but it was already empty: {held.name} was lost on the '
                     f'way. {self._where_is(held.name)}')
