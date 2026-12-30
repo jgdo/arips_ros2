@@ -25,11 +25,14 @@
 - **A simulated joint can run away at its velocity limit.** At full MoveIt speed an arm joint reaches
   the 1 rad/s of the URDF. In Gazebo it then sometimes ignored its position commands and turned on
   at 1 rad/s up to its end stop. The move failed with MoveIt error -6, often several times in a
-  row from the same dock pose. Moving 20 times between the folded and the stereo pose, with random
-  offsets, this happened 7 times at full speed and never in 14 rounds at 85 %. Therefore
-  [grasping.launch.py](../../arips_gazebo/launch/grasping.launch.py) sets
-  `max_velocity_scaling: 0.85`, for the simulation only. Moves by others, such as the door
-  actions, are not changed by this.
+  row from the same dock pose. It happened in 7 of 20 moves from the folded to the stereo pose at
+  full speed. A delayed command is enough to reach the limit: at 85 % it was rare, but still
+  happened. [grasping.launch.py](../../arips_gazebo/launch/grasping.launch.py) therefore sets
+  `max_velocity_scaling: 0.6`, for the simulation only. Moves by others, such as the door actions,
+  are not changed by this.
+- **Turning shakes the cube out of the simulated claw.** While the robot drove from the table to the
+  office, the claw lost the cube during the first turns (up to about 1 rad/s) in most runs. The
+  cube then lay on the robot's base and arrived with it.
 - Detection of the cube in the `lu` world is checked from the poses of
   [sample_grasp_poses.py](../../arips_gazebo/scripts/sample_grasp_poses.py). The measured xy
   position is the mean of the visible surface points, so it lies up to about 1 cm from
