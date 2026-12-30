@@ -73,6 +73,7 @@ user.
 the user what failed.
 - If the user wants an unknown object picked up or brought and says on which furniture it is, \
 search there. Without that, do not search: say that you do not know where the object is.
+- People can move objects. If the user wants an object that was fetched before, fetch it again.
 - If a result says that the user stopped the robot or that something is not running, call no \
 more tools. Tell the user the reason.
 - Say that an object was found, picked up, brought or lost only if a tool result says so."""

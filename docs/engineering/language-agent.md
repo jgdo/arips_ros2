@@ -18,3 +18,31 @@
   the goals of all clients, including those of an agent that has crashed.
 - llama-server keeps copies of the context in system RAM. `--cache-ram` allows 8 GB by default;
   the start script turns it off and limits the context checkpoints.
+
+## Fetching objects
+
+- What must always hold is checked in [fetching.py](../../arips_rai/arips_rai/fetching.py), not
+  left to the prompt: folded arm before a drive, order of the steps, attempt limits.
+- The system prompt is renewed with every request, because the task memory at its end changes with
+  every tool call. RAI has no hook for it; a wrapper around the model does it. The chat template
+  accepts only one system message, at the start. Requests took 0.5 s in the median with a short
+  conversation on a desktop GPU.
+- With more tools, the model followed the driving rules less well. It retried failed drives, or
+  went on to the next place. Two changes fixed this in the 50 commands: the driving rules now
+  stand behind those for objects, and the result of a failed drive says that the rest is cancelled.
+  One command still fails: "somewhere from where you can see the stove" is no longer understood as
+  the kitchen.
+- Facts and next steps in the tool results worked better than more prompt rules. Examples: the
+  result of a pick repeats the user's request (otherwise every picked object was brought back),
+  and "drive back" is resolved in code (the model chose the place where it already stood).
+- Asked for a tour of all places, the model once went round until the step limit. The prompt now
+  lists the places reached in the command, and the number of drives is limited.
+- The evaluation with fake skills measures the decisions of the model, not grasping.
+- A `CancelGoal` request without a goal id that arrives late cancels the first goal of the next
+  command. `ActionGroup.start_run()` therefore waits for the answers to an earlier stop.
+- In YAML 1.1 (PyYAML) the key `on:` is read as `True`. The knowledge file uses `furniture:`.
+
+Not built: the model could choose the viewpoint. The code knows only geometry and cannot conclude
+that another object hides the target. First step: the model passes a wish such as side or distance,
+and the code finds a safe pose for it. Second step: the model proposes a pose from the map, and the
+code checks footprint and line of sight. Compare both on the same maps before using them.

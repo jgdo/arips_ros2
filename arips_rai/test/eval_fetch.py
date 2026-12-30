@@ -31,7 +31,7 @@ STEPS = {'drive_to_viewpoint': 'v', 'locate_object': 'l', 'dock_at_object': 'd',
          'pick_object': 'p', 'open_claw': 'o', 'drive': 'n'}
 FETCH = 'vldp'
 MISS = 'No object found, 0 hits.'
-SLIP = 'The claw closed on nothing.'
+SLIP = 'The claw closed to 0.01 rad, there is nothing between the fingers'
 
 
 @dataclass
@@ -64,9 +64,15 @@ CASES = [
     Case(['Bring me the hammer'], '', OFFICE, words=FAILED),
     Case(['Pick up the green cube, drive to the hallway, drop it there and drive back'],
          FETCH + 'non', OFFICE, dropped=[(CUBE, HALLWAY)]),
+    Case(['Pick up the green cube', 'Now drive to the hallway', 'Drop it and drive back'],
+         FETCH + 'non', [OFFICE, TABLE], dropped=[(CUBE, HALLWAY)]),
+    Case(['Hol den Schraubenzieher und bring ihn in die Küche', 'Fahr wieder zurück'],
+         FETCH + 'non', [OFFICE, TABLE], dropped=[(SCREWDRIVER, KITCHEN)]),
+    Case(['Bring me the green cube', 'Bring me the green cube'], (FETCH + 'no') * 2, OFFICE,
+         dropped=[(CUBE, OFFICE)] * 2),
     Case(['Pick up the screwdriver'], FETCH, TABLE, held=SCREWDRIVER),
 ]
-# Written before the prompt was tuned with the cases above, and first run after it.
+# Not used for tuning. A case that fails here moves to CASES when the prompt is changed for it.
 HELD_BACK = [
     Case(['I need the screwdriver from the table'], FETCH + 'ppn', OFFICE,
          script={'pick_object': [SLIP] * 3}, words=FAILED),
@@ -74,7 +80,10 @@ HELD_BACK = [
          script={'open_claw': ['lost']}, words=FAILED),
     Case(['Bring me the tape that is lying on the table'], FETCH + 'no', OFFICE,
          objects=['tape'], dropped=[('tape', OFFICE)]),
-    Case(['Pick up the green cube', 'Now drive to the hallway', 'Drop it and drive back'],
+    Case(['Go to the kitchen', 'Get the green cube from the table and bring it here'],
+         'n' + FETCH + 'no', KITCHEN, dropped=[(CUBE, KITCHEN)]),
+    Case(['Nimm den grünen Würfel und fahr damit in den Flur', 'Leg ihn ab',
+          'Und jetzt wieder zurück'],
          FETCH + 'non', [OFFICE, TABLE], dropped=[(CUBE, HALLWAY)]),
     Case(['Kannst du mir den Schraubenzieher vom Tisch holen?'], '(vl){3}n', OFFICE,
          script={'locate_object': [MISS] * 3}, words=FAILED),

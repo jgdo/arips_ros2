@@ -22,6 +22,21 @@ ACTIONS = {
 MISSING = ('the object skill server is not running. Start it with "ros2 launch object_grasping '
            'object_skills.launch.py", in the simulation with "ros2 launch arips_gazebo '
            'grasping.launch.py skills:=true"')
+# The server names its skills, the model knows the tools of object_tools.py. Every tool that
+# drives or picks folds the arm by itself.
+TOOL_TEXTS = (
+    ('Use prepare_drive before anything else', 'The arm is folded before the next step'),
+    ('use prepare_drive before driving', 'it is folded before the next drive'),
+    ('Use prepare_drive first', 'It is folded before the next drive'),
+    ('locate_object', 'detect_object'),
+    ('to about -45 deg', 'to the table'),
+)
+
+
+def tool_text(message: str) -> str:
+    for old, new in TOOL_TEXTS:
+        message = message.replace(old, new)
+    return message.strip().rstrip('.')
 
 
 @dataclass
@@ -48,12 +63,13 @@ class SkillClient:
             status, result = self._actions[name].run(ACTIONS[name].Goal(**fields))
         except ActionFailed as error:
             return Outcome(False, str(error), None, error.ran)
-        message = result.message.strip().rstrip('.')
-        if status == GoalStatus.STATUS_SUCCEEDED:
-            # A busy server ends the goal at once and without success, but does not abort it.
-            return Outcome(result.success, message or 'no reason given', result, result.success)
+        message = tool_text(result.message)
+        if status == GoalStatus.STATUS_SUCCEEDED and result.success:
+            return Outcome(True, message, result, True)
         if self._group.stop_reason:
             message = self._group.stop_reason
         elif status == GoalStatus.STATUS_CANCELED:
             message = message or 'the skill was cancelled'
-        return Outcome(False, message or 'no reason given', result, True)
+        # A busy server accepts the goal and ends it at once
+        ran = not message.startswith('Busy') and 'nothing was moved' not in message
+        return Outcome(False, message or 'no reason given', result, ran)

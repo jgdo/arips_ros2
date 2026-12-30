@@ -31,6 +31,9 @@ class CommandState:
     start: Place | None = None
     detections: int = 0
     picks: int = 0
+    moved: bool = False     # a drive was tried in this command
+    drives: int = 0         # to named locations and saved places
+    reached: list[str] = field(default_factory=list)
     # Viewpoints tried per object
     tried: dict[str, list] = field(default_factory=dict)
 
@@ -45,6 +48,7 @@ class TaskMemory:
     max_places = 10
     max_detections = 3
     max_picks = 3
+    max_drives = 12
 
     def __init__(self):
         self._lock = threading.RLock()
@@ -82,6 +86,12 @@ class TaskMemory:
             found = found or [place for place in self._places if name_key(place.name) == key]
             return found[0] if len(found) == 1 else None
 
+    def previous_place(self, pose: Pose) -> Place | None:
+        """The newest saved place that is somewhere else than pose."""
+        with self._lock:
+            return next((place for place in reversed(self._places)
+                         if not same_pose(place.pose, pose)), None)
+
     def see(self, name: str, position: tuple[float, float, float]) -> None:
         with self._lock:
             self._seen[name_key(name)] = (name, position)
@@ -101,15 +111,26 @@ class TaskMemory:
             return 'Saved places, oldest first:\n' + '\n'.join(
                 f'- {place.label}: {place.name}, {place.reason}' for place in self._places)
 
-    def describe(self) -> str:
-        """For the language model, without coordinates."""
+    def place_to_return_to(self, pose: Pose | None) -> Place | None:
+        """What "back" means: the start of the command, or before its first drive the place
+        where the robot was before."""
+        start = self.command.start
+        if start and pose and not self.command.moved and same_pose(start.pose, pose):
+            return self.previous_place(pose) or start
+        return start
+
+    def describe(self, pose: Pose | None = None) -> str:
+        """For the language model, without coordinates. pose is that of the robot."""
         with self._lock:
-            start = self.command.start
+            back = self.place_to_return_to(pose)
             lines = [self.describe_places(),
-                     f'The current command started at {start.label}.' if start else
-                     'Where the current command started is not known.',
+                     f'drive_back without a place goes to {back.label} ({back.name}).' if back
+                     else 'Where the current command started is not known.',
                      f'In the claw: {self.held.name}, picked up at {self.held.picked_up_at}.'
                      if self.held else 'In the claw: nothing.']
+            if self.command.reached:
+                lines.append('Places reached in this command, in this order: '
+                             f'{", ".join(self.command.reached)}.')
             if self._seen:
                 names = ', '.join(name for name, _ in self._seen.values())
                 lines.append(f'Seen since the start: {names}.')

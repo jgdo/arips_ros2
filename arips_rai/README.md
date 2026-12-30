@@ -1,9 +1,11 @@
 # arips_rai
 
-Drives ARIPS to named locations by text command ("Fahr erst in den Flur und dann ins Büro").
+Drives ARIPS to named locations ("Fahr erst in den Flur und dann ins Büro") and fetches objects
+("Bring me the green cube from the table") by text command.
 A [RAI](https://github.com/RobotecAI/rai) agent with a local Qwen3.5-9B picks the location by
 name. The pose comes from the [semantic map](../arips_semantic_map), and Nav2 drives, including
-opening doors. The model never sees or sets coordinates.
+opening doors. For objects, the model calls the skills of
+[object_grasping](../object_grasping) one by one. It never sees or sets coordinates.
 
 ## Use
 
@@ -21,10 +23,21 @@ forwarding the port of an earlier run until that is removed in its *Ports* view.
 In the simulation add `use_sim_time:=true`. With `start_llm:=false` an already running
 `scripts/start_llm_server.sh` is used, so the agent can be restarted without loading the model.
 
+**Objects** need the object skill server. Without it the robot does not drive at all, because the
+arm is folded before every drive; the answer then names the start command:
+
+```bash
+ros2 launch object_grasping object_skills.launch.py                 # robot
+ros2 launch arips_gazebo grasping.launch.py skills:=true            # simulation
+```
+
+`object_skills:=false` starts the agent with the tools for driving only, without the skill server.
+
 **Stop:** the *Stop driving* button of the dashboard works with both UIs. It calls
-`/arips_rai/stop` (`std_srvs/Trigger`), which cancels all `/navigate_to_pose` goals without
-asking the language model, and blocks further drives of the current command. In the dashboard,
-"stop" can also be typed. Ending the agent does **not** stop a drive in progress.
+`/arips_rai/stop` (`std_srvs/Trigger`), which cancels all `/navigate_to_pose` and
+`/object_skills/...` goals without asking the language model, and blocks further motions of the
+current command. In the dashboard, "stop" can also be typed. Ending the agent does **not** stop a
+drive in progress.
 
 Only one UI can run at a time; a second agent refuses to start.
 
@@ -44,6 +57,21 @@ changes at once.
 *Save locally* writes the map on the computer running RViz. Save to
 `arips_semantic_map/maps/map_lu.yaml` in the source folder, then deploy and rebuild, to keep it.
 *Load on robot* opens a file on the computer running the semantic map server.
+
+## Objects and furniture
+
+They are listed in [knowledge.yaml](config/knowledge.yaml), for now by hand and for the simulated
+world; `knowledge_file:=...` selects another file. Positions are estimates that help to choose a
+viewpoint. An object that is not in the file can be fetched if the command names its furniture
+("the tape from the table").
+
+- One object at a time, with at most 3 detections, 3 picks and 12 drives per command.
+- Before every drive the arm is folded (the claw stays closed) and the Kinect looks down. If that
+  fails, the robot does not drive.
+- The agent remembers the last 10 places, what is in the claw and where objects were seen, until
+  it is closed. "Drive back" is the start of the command, or the place before if the robot has
+  not driven in this command.
+- At the end the claw only opens: the object drops where the folded arm holds it.
 
 ## Setup
 
@@ -78,7 +106,8 @@ options of [start_llm_server.sh](scripts/start_llm_server.sh).
 
 ## Tests
 
-Both use a fake navigation and need `<ws>` sourced.
+All use a fake navigation and fake skills and need `<ws>` sourced. The stop tests cancel all goals
+in their ROS domain, so use one without a running robot or simulation.
 
 ```bash
 export ROS_DOMAIN_ID=42
@@ -86,10 +115,16 @@ cd <ws>/src/arips_ros2/arips_rai
 # Tools and stop handling, without the language model
 <ws>/.venv-rai/bin/python -m pytest -p no:launch_testing -p no:launch_ros test
 # 50 commands with the language model, the server must be running
-cd config && PYTHONPATH=$PYTHONPATH:../test <ws>/.venv-rai/bin/python ../test/eval_llm.py
+cd config && export PYTHONPATH=$PYTHONPATH:../test
+<ws>/.venv-rai/bin/python ../test/eval_llm.py                   # object_skills:=false
+<ws>/.venv-rai/bin/python ../test/eval_llm.py --object-skills
+# Fetching objects, with failures of the skills
+<ws>/.venv-rai/bin/python ../test/eval_fetch.py
+<ws>/.venv-rai/bin/python ../test/eval_fetch.py --held-back
 ```
 
 Run the evaluation after changing the prompt, the tools, the model or the server options. With
 `--one-conversation`, some answers differ because the test moves the robot between commands.
 
-To try the UIs without a robot, start `test/fake_nav.py`.
+To try the UIs without a robot, start `test/fake_skills.py`, or `test/fake_nav.py` for driving
+only.

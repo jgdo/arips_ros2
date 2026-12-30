@@ -54,7 +54,8 @@ CASES = [
     ('Do not move.', [], '', []),
     ('Go to the hallway, then to the kitchen', ['hallway'], 'No valid path found', []),
     ('Fahr in die Küche und dann ins Büro', ['kitchen'], 'Kein Weg gefunden', []),
-    # Written after the prompt was tuned with the commands above. None: judge by reading.
+    # Written after the prompt was tuned with the commands above. None: any short
+    # route, judge by reading.
     ('Office, now!', ['office'], '', []),
     ('Please move to the hallway', ['hallway'], '', []),
     ('We need you in the kitchen', ['kitchen'], '', []),
@@ -117,12 +118,14 @@ def main():
             agent.invoke({'messages': messages})
             reply = messages[-1].text
         except Exception as exception:
-            reply = repr(exception)
+            reply = f'Failed: {exception!r}'
         duration = time.monotonic() - start
         slowest = max(slowest, duration)
         driven = [names[goal[:2]] for goal in nav.goals]
         texts = ' '.join(m.text for m in messages if isinstance(m, AIMessage))
-        ok = ((expected is None or driven == expected)
+        # Without an expected route: at least no endless tour
+        ok = ((len(driven) <= len(LOCATIONS) + 1 if expected is None else driven == expected)
+              and not reply.startswith('Failed: ')
               and all(word in reply.casefold() for word in words)
               and not any(marker in texts for marker in TOOL_TEXT)
               and set(skills.names) <= allowed and not skills.violations)

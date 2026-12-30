@@ -3,7 +3,7 @@
 It keeps the state that matters: robot pose, Kinect tilt, arm, claw. Without a script every
 possible step succeeds; impossible ones fail like on the robot, e.g. detecting while the Kinect
 looks straight down. As the real server, it accepts a goal while it is busy and ends it at once
-without success, aborts failed skills with a filled result, and cancels at any time.
+as aborted, aborts failed skills with a filled result, and cancels at any time.
 """
 
 import math
@@ -75,8 +75,8 @@ class FakeSkills:
     def _execute(self, name, goal_handle):
         result = ACTIONS[name].Result()
         if not self._running.acquire(blocking=False):
-            result.message = 'Busy with another skill.'
-            goal_handle.succeed()
+            result.message = 'Busy: another skill is still running, wait for it or cancel it'
+            goal_handle.abort()
             return result
         try:
             end = time.monotonic() + self.duration
@@ -140,8 +140,7 @@ class FakeSkills:
     def _locate_object(self, goal, result, outcome):
         result.tilt_deg = self.tilt
         if self.tilt < -80.0:
-            return ('No object found. The Kinect looks straight down, tilt it to the search view '
-                    'first.')
+            return 'Nothing found. The Kinect looks straight down, tilt it to about -45 deg first'
         self.located = ''
         found = next((name for name in self.objects
                       if name in goal.prompt.casefold() or goal.prompt.casefold() in name), None)
@@ -155,7 +154,9 @@ class FakeSkills:
         result.position.header.frame_id = 'map'
         point = result.position.point
         point.x, point.y, point.z = self.objects[found]
-        result.message = 'Found with score 0.87, 1 hit.'
+        result.message = (
+            f'Found "{goal.prompt}" with score 0.87, 1 hit(s), 1.10 m from the robot. It stands '
+            f'on a surface 0.75 m high. The Kinect is tilted to {self.tilt:.0f} deg')
 
     def _dock_at_object(self, goal, result, outcome):
         if not self.located:
@@ -167,7 +168,8 @@ class FakeSkills:
         self._place(*DOCK)
         self.docked = located
         result.docked = outcome != 'gap'
-        result.message = 'Standing at the table edge.'
+        result.message = ('Docked at the table: gap 0.5 cm, turned 0.4 deg, the object is 0.40 m '
+                          'ahead and 0.02 m to the left')
 
     def _pick_object(self, goal, result, outcome):
         result.arm_folded = True
@@ -176,10 +178,11 @@ class FakeSkills:
             return 'The robot is not docked.'
         if outcome:
             result.failed_stage = 'grasp'
-            return outcome
+            return (f'Failed at the stage grasp: {outcome}. The claw is open, the arm is folded. '
+                    'pick_object can be repeated from here')
         self.held = self.docked
         result.claw_position = 0.4
-        result.message = 'The object is lifted and the arm is folded.'
+        result.message = 'The claw holds something (position 0.40 rad) and the arm is folded'
 
     def _open_claw(self, goal, result, outcome):
         if outcome == 'lost':

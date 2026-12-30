@@ -73,31 +73,38 @@ class Fetching:
         """For the system prompt of every request, without coordinates."""
         pose = self._robot_pose(timeout=0.5)
         now = f'The robot is now here: {self._place_name(pose)}.\n' if pose else ''
-        return now + self.memory.describe()
+        return now + self.memory.describe(pose)
 
     # Drives
 
     def drive(self, pose: Pose, name: str) -> str:
         """Fold the arm, then drive to a pose. name is what the model calls the place."""
+        command = self.memory.command
+        if command.drives >= self.memory.max_drives:
+            return (f'The robot did not drive to {name}: {command.drives} drives are the limit '
+                    'for one command. Tell the user.')
         prepared, note = self._prepare_drive()
         if not prepared.ok:
             return f'The robot did not drive to {name}: {prepared.message}.'
         self._save_place(name)
+        command.moved = True
+        command.drives += 1
         arrived, reason = self._navigator.drive_to_pose(*pose)
         self._moved()
         if arrived:
+            command.reached.append(name)
             return f'The robot arrived at {name}.{note}'
         return (f'The robot did not reach {name}: {reason}.{note} The rest of the request is '
                 'cancelled. Tell the user the reason.')
 
     def drive_back(self, name: str) -> str:
-        place = self.memory.find_place(name) if name else self.memory.command.start
+        pose = self._robot_pose()
+        place = self.memory.find_place(name) if name else self.memory.place_to_return_to(pose)
         if place is None:
             problem = (f"there is no single saved place '{name}'" if name
                        else 'the start of this command is not known')
             return f'The robot did not move: {problem}. {self.memory.describe_places()}'
         title = f'{place.label} ({place.name})'
-        pose = self._robot_pose()
         if pose is not None and same_pose(pose, place.pose):
             return (f'The robot did not move: it already stands at {title}. '
                     + self.memory.describe_places())
@@ -161,6 +168,7 @@ class Fetching:
         if target is None:
             return f'The robot did not move: {problem}'
         self._target = target
+        self.memory.command.moved = True
         position = target.expected or (*target.furniture.center, target.furniture.height)
         self._save_place(f'the {target.furniture.names[0]}')
         tried = self.memory.command.tried.setdefault(name_key(target.name), [])
@@ -180,7 +188,7 @@ class Fetching:
                     f'the {target.furniture.names[0]} from {result.distance:.1f} m. The Kinect '
                     'still looks straight down.')
         if result is not None and outcome.ran and not result.pose_found:
-            return f'The robot did not move, there is no other viewpoint: {outcome.message}.'
+            return f'The robot did not move, no viewpoint was found: {outcome.message}.'
         return f'The robot is not at a viewpoint: {outcome.message}.'
 
     def _resolve(self, name: str, place: str) -> tuple[Target | None, str]:
@@ -283,8 +291,11 @@ class Fetching:
         outcome = self._skills.run('pick_object')
         if not outcome.ran:
             return f'Not picked, no attempt used: {outcome.message}.'
-        memory.command.picks += 1
         self._kinect = ''
+        if self._navigator.group.stop_reason:
+            return (f'The pick did not finish: {outcome.message}. It is not known whether the '
+                    f'claw holds {name}.')
+        memory.command.picks += 1
         attempt = f'Pick attempt {memory.command.picks} of {limit}'
         if outcome.ok:
             pose = self._robot_pose()
@@ -298,7 +309,7 @@ class Fetching:
         text = f'{attempt} failed{stage}: {outcome.message}.'
         if memory.command.picks >= limit:
             return f'{text} {GIVE_UP}'
-        return f'{text} The robot is still at the table, picking can be tried again right away.'
+        return f'{text} The robot is still at the table.'
 
     def open_claw(self) -> str:
         outcome = self._skills.run('open_claw')

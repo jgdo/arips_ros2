@@ -82,8 +82,9 @@ class PickObjectTool(FetchingTool):
 
 
 class DriveBackInput(BaseModel):
-    place: str = Field('', description='Label of a saved place, for example P2. Empty: where the '
-                                       'current command started.')
+    place: str = Field('', description='Label of a saved place such as P2, if the user means a '
+                                       'certain one. Usually empty: back to where the robot '
+                                       'came from.')
 
 
 class DriveBackTool(FetchingTool):

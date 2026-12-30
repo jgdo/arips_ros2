@@ -156,6 +156,17 @@ def test_navigation_prepares_the_drive(setup):
     assert setup.server.names == ['tilt_kinect', 'prepare_drive']
 
 
+def test_drive_limit_and_places_reached(setup):
+    places = ['hallway', 'office'] * 6
+    for place in places:
+        assert 'arrived' in setup.call('navigate_to_location', location=place)
+    assert f'in this order: {", ".join(places)}.' in setup.fetching.describe_state()
+    assert '12 drives are the limit' in setup.call('navigate_to_location', location='hallway')
+    assert len(setup.nav.goals) == 12
+    setup.command('next')
+    assert 'arrived' in setup.call('navigate_to_location', location='hallway')
+
+
 def test_missing_server_names_the_start_command(setup, monkeypatch):
     monkeypatch.setattr(skills, 'PREFIX', '/nobody_serves_this/')
     setup.fetching._skills = SkillClient(
@@ -217,13 +228,13 @@ def test_detection_limit_and_reset(setup):
 def test_no_other_viewpoint(setup):
     for _ in range(3):
         setup.call('drive_to_viewpoint', object='green cube')
-    assert 'there is no other viewpoint' in setup.call('drive_to_viewpoint', object='green cube')
+    assert 'no viewpoint was found' in setup.call('drive_to_viewpoint', object='green cube')
 
 
 def test_pick_limit(setup):
     setup.server.script = {'pick_object': ['The claw closed on nothing.'] * 3}
     assert 'attempt 1 of 3 failed at the stage "grasp"' in setup.pick()
-    assert 'can be tried again' in setup.call('pick_object')
+    assert 'can be repeated' in setup.call('pick_object')
     assert 'No attempts are left' in setup.call('pick_object')
     assert 'all 3 pick attempts' in setup.call('pick_object')
     assert setup.server.names.count('pick_object') == 3
@@ -282,12 +293,23 @@ def test_drive_back_across_commands(setup):
     setup.call('navigate_to_location', location='hallway')
     setup.command('drop it and drive back')
     setup.call('open_claw')
-    answer = setup.call('drive_back')
+    answer = setup.call('drive_back', place='P3')
     assert 'did not move' in answer and 'P2: at the table' in answer
     assert 'no single saved place' in setup.call('drive_back', place='P9')
-    assert setup.call('drive_back', place='P2') == 'The robot arrived at P2 (at the table).'
+    # The robot has not driven in this command: back to where it was before
+    assert 'without a place goes to P2' in setup.fetching.describe_state()
+    assert setup.call('drive_back') == 'The robot arrived at P2 (at the table).'
     assert setup.nav.position == pytest.approx((-0.7, -0.62))
     assert 'P1 (office)' in setup.call('drive_back', place='office')
+
+
+def test_giving_up_returns_to_the_start_only(setup):
+    setup.call('navigate_to_location', location='hallway')
+    setup.command('fetch')
+    setup.call('drive_to_viewpoint', object='green cube')
+    assert 'P2 (hallway)' in setup.call('drive_back')
+    assert 'did not move' in setup.call('drive_back')
+    assert setup.nav.position == pytest.approx((-0.5, 3.0))
 
 
 @pytest.mark.parametrize('delay', [0.0, 0.4])
@@ -336,6 +358,14 @@ def test_busy_server_uses_no_attempt(setup):
         setup.server._running.release()
     assert setup.memory.command.detections == 1
     assert 'stands at the table' in setup.call('dock_at_object')
+
+
+def test_server_texts_use_the_names_of_the_tools():
+    text = skills.tool_text('Use locate_object and dock_at_object again.')
+    assert text == 'Use detect_object and dock_at_object again'
+    for text in ['The arm is not folded, use prepare_drive before driving', 'x. Use prepare_drive '
+                 'before anything else', 'Use prepare_drive first', 'tilt it to about -45 deg']:
+        assert 'prepare_drive' not in skills.tool_text(text) and '45' not in skills.tool_text(text)
 
 
 def test_lost_server(ros):
