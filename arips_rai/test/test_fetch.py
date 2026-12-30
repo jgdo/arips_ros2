@@ -454,7 +454,7 @@ def test_memory_is_fresh_in_every_request(setup):
         return 'State: ' + memory.describe()
     graph = create_react_runnable(
         llm=agent.CurrentPromptModel(model, prompt), tools=list(setup.tools.values()))
-    messages = [HumanMessage('go')]
+    messages = [HumanMessage('stay'), AIMessage('ok'), HumanMessage('go')]
     setup.nav.position = (3.0, 3.0)
     setup.settle()
     agent.AripsAgent(graph, prompt, setup.navigator, setup.fetching).invoke(
@@ -465,7 +465,6 @@ def test_memory_is_fresh_in_every_request(setup):
     assert messages[-1].content == 'done'
     # Failures of earlier commands count for nothing until the first tool call
     assert agent.NEW_COMMAND in first and agent.NEW_COMMAND not in second
-    assert 'Current command of the user: "go"' in setup.fetching.describe_state()
 
 
 def test_trim_by_size():

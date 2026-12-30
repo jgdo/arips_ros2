@@ -23,7 +23,7 @@ def generate_launch_description():
         'pick_depth': 0.013,
         # At full speed the arm joints reach the velocity limit of the URDF (1 rad/s). In
         # Gazebo a joint then sometimes ignores its commands and turns on up to its end stop.
-        # A late command is enough to reach the limit, so keep well below it.
+        # A late command is enough to reach the limit, so stay well below it.
         'max_velocity_scaling': 0.6,
     }
     return LaunchDescription([

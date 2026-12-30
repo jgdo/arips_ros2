@@ -93,9 +93,7 @@ class Fetching:
         """For the system prompt of every request, without coordinates."""
         pose = self._robot_pose(timeout=0.5)
         now = f'The robot is now here: {self._place_name(pose)}.\n' if pose else ''
-        # "Answer in German" instead made the model comment every tool call and drive detours
-        return (f'{now}{self.memory.describe(pose)}\nCurrent command of the user: '
-                f'"{self._request}". Answer in the language of this command.')
+        return now + self.memory.describe(pose)
 
     # Drives
 
@@ -359,7 +357,7 @@ class Fetching:
         if held and dropped:
             pose = self._robot_pose()
             place = f' at this place: {self._place_name(pose)}' if pose else ''
-            table = '' if self._docked else ' It is not on the table anymore.'
+            table = '' if self._docked else ' It lies on the robot or on the floor.'
             return f'The claw is open and has dropped {held.name}{place}.{table}'
         if held:
             return (f'The claw is open, but it was already empty: {held.name} was lost on the '

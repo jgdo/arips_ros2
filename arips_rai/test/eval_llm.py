@@ -121,7 +121,8 @@ def main():
             reply = f'Failed: {exception!r}'
         duration = time.monotonic() - start
         slowest = max(slowest, duration)
-        driven = [names[goal[:2]] for goal in nav.goals]
+        # drive_back can go to where the command started
+        driven = [names.get(goal[:2], 'start') for goal in nav.goals]
         texts = ' '.join(m.text for m in messages if isinstance(m, AIMessage))
         # Without an expected route: at least no endless tour
         ok = ((len(driven) <= len(LOCATIONS) + 1 if expected is None else driven == expected)

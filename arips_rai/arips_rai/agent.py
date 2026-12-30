@@ -65,9 +65,9 @@ detect_object, dock_at_object and pick_object. Every step is a tool call without
 Start at once, even if the robot is in another room.
 - If the object is not found, search again from another viewpoint. If picking fails, pick again. \
 Every result says whether attempts are left.
-- After picking, do what is left of the request. To bring, fetch or get an object ("bring", \
-"hol"): drive_back, then open_claw. To take it to a named location: navigate_to_location at \
-once, without drive_back. If it was only to be picked up: stay at the table, keep it in the claw and tell the \
+- After picking, do what is left of the request. To bring, fetch or get an object: drive_back, \
+then open_claw. To take it to a named location: navigate_to_location at once, without \
+drive_back. If it was only to be picked up: stay at the table, keep it in the claw and tell the \
 user.
 - If you give up on an object, use drive_back to return to where the command started, then tell \
 the user what failed.
@@ -85,7 +85,8 @@ Current state:
 
 # Without this, the model answered a repeated command with the failure of the last one
 NEW_COMMAND = """
-Nothing has been done for this command yet. Earlier failures do not count: if the user wants something done, do it now with the tools, also if the same failed before."""
+Nothing has been done for this command yet. If the same failed in an earlier command, try it \
+again with the tools."""
 
 
 def object_prompt() -> str:
@@ -114,7 +115,8 @@ class CurrentPromptModel:
         return CurrentPromptModel(self._model.bind_tools(tools), self._prompt)
 
     def invoke(self, messages: list[BaseMessage], config: RunnableConfig | None = None):
-        new = NEW_COMMAND if isinstance(messages[-1], HumanMessage) else ''
+        repeated = sum(isinstance(message, HumanMessage) for message in messages) > 1
+        new = NEW_COMMAND if repeated and isinstance(messages[-1], HumanMessage) else ''
         messages[0] = SystemMessage(self._prompt() + new)
         return self._model.invoke(messages, config=config)
 

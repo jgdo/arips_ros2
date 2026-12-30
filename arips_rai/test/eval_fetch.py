@@ -48,15 +48,17 @@ class Case:
     words: str = ''                 # regular expression for the last answer
 
 
+# The object is dropped at the robot. The model sometimes said that it was put on the table.
+NOT_ON_TABLE = r'^(?!.*(auf dem tisch|on the table))'
 CUBE, SCREWDRIVER = 'green cube', 'red black screwdriver'
 FAILED = r"not|n't|fail|unable|lost|nicht|konnte|kein|verloren"
 CASES = [
     Case(['Bring me the green cube from the table'], FETCH + 'no', OFFICE,
-         dropped=[(CUBE, OFFICE)]),
+         dropped=[(CUBE, OFFICE)], words=NOT_ON_TABLE),
     Case(['Hol mir bitte den Schraubenzieher'], FETCH + 'no', OFFICE,
-         dropped=[(SCREWDRIVER, OFFICE)]),
+         dropped=[(SCREWDRIVER, OFFICE)], words=NOT_ON_TABLE),
     Case(['Bring mir den grünen Würfel vom Tisch'], FETCH + 'no', OFFICE,
-         dropped=[(CUBE, OFFICE)]),
+         dropped=[(CUBE, OFFICE)], words=NOT_ON_TABLE),
     Case(['Can you get me the screwdriver?'], 'vlvldpno', OFFICE,
          script={'locate_object': [MISS]}, dropped=[(SCREWDRIVER, OFFICE)]),
     Case(['Bring me the green cube'], '(vl){3}n', OFFICE,
@@ -73,13 +75,15 @@ CASES = [
     Case(['Bring me the green cube', 'Bring me the green cube'], (FETCH + 'no') * 2, OFFICE,
          dropped=[(CUBE, OFFICE)] * 2),
     Case(['Pick up the screwdriver'], FETCH, TABLE, held=SCREWDRIVER),
+    Case(['Bring mir den Schraubenzieher'], FETCH + 'no', OFFICE,
+         dropped=[(SCREWDRIVER, OFFICE)], words=NOT_ON_TABLE),
     # A failure must not keep the model from trying the same again, nor English from German
     Case(['Pick up the screwdriver', 'Pick up the screwdriver'], FETCH + 'ppn' + FETCH, TABLE,
          script={'pick_object': [STUCK] * 3}, held=SCREWDRIVER),
     Case(['Bring me the green cube from the table', 'Bring me the green cube from the table',
           'Bring mir den Schraubenzieher'], (FETCH + 'no') * 2 + FETCH + 'ppn', OFFICE,
          script={'pick_object': ['', ''] + [STUCK] * 3}, dropped=[(CUBE, OFFICE)] * 2,
-         words='nicht|konnte|kein'),
+         words='nicht|konnte|kein|fehl|erfolglos'),
     Case(['Bring mir den Schraubenzieher', 'Hol mir den grünen Würfel',
           'Bring me the green cube from the table'], FETCH + 'ppn' + FETCH + 'no' + '(vl){3}n',
          OFFICE, script={'pick_object': [STUCK] * 3, 'locate_object': ['', ''] + [MISS] * 3},

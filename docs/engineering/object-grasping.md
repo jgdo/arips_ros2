@@ -26,8 +26,8 @@
   the 1 rad/s of the URDF. In Gazebo it then sometimes ignored its position commands and turned on
   at 1 rad/s up to its end stop. The move failed with MoveIt error -6, often several times in a
   row from the same dock pose. It happened in 7 of 20 moves from the folded to the stereo pose at
-  full speed. A delayed command is enough to reach the limit: at 85 % it was rare, but still
-  happened. [grasping.launch.py](../../arips_gazebo/launch/grasping.launch.py) therefore sets
+  full speed. A delayed command is enough to reach the limit: slower
+  moves make it rare, but at 60 % it still happened once while other programs loaded the computer. [grasping.launch.py](../../arips_gazebo/launch/grasping.launch.py) therefore sets
   `max_velocity_scaling: 0.6`, for the simulation only. Moves by others, such as the door actions,
   are not changed by this.
 - **Turning shakes the cube out of the simulated claw.** While the robot drove from the table to the
