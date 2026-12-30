@@ -22,6 +22,14 @@
   simulation was restarted. The real Kinect does reach -90 degrees. Only the
   [simulation](../../arips_gazebo/urdf/arips_sim.urdf.xacro) therefore widens the limit,
   through the xacro argument `kinect_lower_limit`. Commands must stay above the widened limit.
+- **A simulated joint can run away at its velocity limit.** At full MoveIt speed an arm joint reaches
+  the 1 rad/s of the URDF. In Gazebo it then sometimes ignored its position commands and turned on
+  at 1 rad/s up to its end stop. The move failed with MoveIt error -6, often several times in a
+  row from the same dock pose. Moving 20 times between the folded and the stereo pose, with random
+  offsets, this happened 7 times at full speed and never in 14 rounds at 85 %. Therefore
+  [grasping.launch.py](../../arips_gazebo/launch/grasping.launch.py) sets
+  `max_velocity_scaling: 0.85`, for the simulation only. Moves by others, such as the door
+  actions, are not changed by this.
 - Detection of the cube in the `lu` world is checked from the poses of
   [sample_grasp_poses.py](../../arips_gazebo/scripts/sample_grasp_poses.py). The measured xy
   position is the mean of the visible surface points, so it lies up to about 1 cm from

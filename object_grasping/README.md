@@ -192,7 +192,8 @@ to hold its measured position. The button does not stop motions started by other
 - Every result has `success` and a readable `message`; the feedback is the current step. A failed
   skill ends as *aborted* with a filled result, also if another skill is still running.
 - Canceling a goal stops the motion. After that nothing else moves, so the arm may be unfolded.
-- After a failed `pick_object` the claw is open and the arm folded, so it can be repeated.
+- After a failed `pick_object` the claw is open and the arm folded, so it can be repeated. If the
+  object is not where it was, or fell while folding, it has to be located again; the message says so.
 - The claw holds something if it stops between `claw_hold_min` (`0.03` rad) and `claw_open` minus
   `claw_hold_open_margin` (`0.05`). `claw_hold_min` is only checked in Gazebo. If the empty real
   claw does not close that far, it has to be raised.

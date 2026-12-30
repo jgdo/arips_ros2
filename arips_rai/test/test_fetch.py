@@ -23,7 +23,7 @@ from rai.communication.ros2 import ROS2Connector  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 
 from arips_rai import agent, skills  # noqa: E402
-from arips_rai.fetching import Fetching  # noqa: E402
+from arips_rai.fetching import Fetching, language_of  # noqa: E402
 from arips_rai.knowledge import KnowledgeBook  # noqa: E402
 from arips_rai.locations import LocationBook  # noqa: E402
 from arips_rai.navigation import Navigator  # noqa: E402
@@ -241,6 +241,23 @@ def test_pick_limit(setup):
     assert setup.memory.held is None
 
 
+def test_no_second_pick_if_the_object_is_gone(setup):
+    setup.detect()
+    setup.call('dock_at_object')
+    setup.server.script = {'pick_object': ['The object was lost while folding the arm']}
+    assert 'drive_to_viewpoint, detect_object' in setup.call('pick_object')
+    assert 'Nothing done: the robot is not docked' in setup.call('pick_object')
+    assert setup.memory.command.picks == 1
+
+
+@pytest.mark.parametrize('text, language', [
+    ('Bring mir den Schraubenzieher', 'German'), ('Büro', 'German'), ('fahr zum Tisch', 'German'),
+    ('Bring me the green cube from the table', 'English'), ('Office, please', 'English'),
+    ('Vai in cucina', '')])
+def test_language(text, language):
+    assert language == language_of(text)
+
+
 def test_docked_with_a_gap(setup):
     setup.server.script = {'dock_at_object': ['gap']}
     setup.detect()
@@ -262,7 +279,15 @@ def test_object_lost_during_the_drive(setup):
     setup.server.script = {'prepare_drive': ['', 'lost']}
     answer = setup.call('drive_back')
     assert 'arrived at P1 (office).' in answer and 'green cube was lost on the way' in answer
+    assert 'Call drive_back' not in answer  # it is there already
     assert setup.memory.held is None
+
+
+def test_object_lost_on_the_way_elsewhere(setup):
+    setup.pick()
+    setup.server.script = {'prepare_drive': ['', 'lost']}
+    answer = setup.call('navigate_to_location', location='hallway')
+    assert 'was lost on the way' in answer and 'Call drive_back now' in answer
 
 
 def test_one_object_at_a_time(setup):
@@ -455,6 +480,13 @@ def test_trim_by_size():
     messages = history()
     agent.trim_history(messages, 3)
     assert len(messages) == 4
+
+
+def test_new_language_drops_the_history():
+    german, english = HumanMessage('Bring mir den Würfel'), HumanMessage('Go to the office')
+    assert agent.language_changed([german, AIMessage('Gut'), english])
+    assert not agent.language_changed([german, AIMessage('Gut'), HumanMessage('ok')])
+    assert not agent.language_changed([english])
 
 
 def test_navigation_only_mode_is_unchanged(ros, monkeypatch):

@@ -35,6 +35,21 @@
 - Facts and next steps in the tool results worked better than more prompt rules. Examples: the
   result of a pick repeats the user's request (otherwise every picked object was brought back),
   and "drive back" is resolved in code (the model chose the place where it already stood).
+- **Several commands in one conversation** showed problems that single commands did not. They are now
+  cases in [eval_fetch.py](../../arips_rai/test/eval_fetch.py):
+  - After a failure, the model answered the same command again with "all attempts failed" and used no
+    tool. Until the first tool call, the prompt now ends with the fact that nothing was done for
+    this command yet.
+  - It kept the language of the earlier commands, also when the prompt named the new one. When the
+    user switches between German and English, the earlier turns are now dropped; the task memory
+    keeps what matters. The order "Answer in German" in the prompt was worse: the model then
+    commented every tool call and drove detours.
+  - Still open: "Hol den grünen Würfel" (without "mir") after a failed command was understood as
+    picking up only.
+- When the attempts were used up, the model sometimes answered at the table instead of driving back.
+  Since the result names the tool ("Call drive_back now, without any text"), it drives back.
+- The model picked again although the result said that the object had fallen. Code now refuses this
+  until the object is detected again.
 - Asked for a tour of all places, the model once went round until the step limit. The prompt now
   lists the places reached in the command, and the number of drives is limited.
 - The evaluation with fake skills measures the decisions of the model, not grasping.

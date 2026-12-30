@@ -5,6 +5,7 @@ before every drive, the steps are in a possible order, and the attempts are limi
 """
 
 import math
+import re
 from dataclasses import dataclass
 
 from geometry_msgs.msg import Point, Point32, PointStamped, Polygon
@@ -23,6 +24,25 @@ AT_LOCATION = 0.3  # [m]
 GIVE_UP = ('No attempts are left in this command. Call drive_back now, without any text. Tell the '
            'user only after that.')
 TILT_DEG = {'table': -45.0, 'down': -90.0}
+
+
+LANGUAGES = {
+    'German': set('bitte bring bringe das dem den der die ein eine einen fahr fahre geh hol hole ich '
+                  'im ins ist kannst leg mir nimm und vom wieder wo zu zum zur zurück'.split()),
+    'English': set('a and are at back bring can come do drive drop fetch from get go i is it me my '
+                   'need of on pick please the there to up what where you'.split()),
+}
+
+
+def language_of(text: str) -> str:
+    """'German', 'English' or '' if unclear, such as for "ok"."""
+    words = re.findall(r'\w+', text.casefold())
+    hits = {language: sum(word in known for word in words)
+            for language, known in LANGUAGES.items()}
+    best = max(hits, key=hits.get)
+    if hits[best] and list(hits.values()).count(hits[best]) == 1:
+        return best
+    return 'German' if re.search('[äöüß]', text.casefold()) else ''
 
 
 @dataclass
@@ -73,13 +93,15 @@ class Fetching:
         """For the system prompt of every request, without coordinates."""
         pose = self._robot_pose(timeout=0.5)
         now = f'The robot is now here: {self._place_name(pose)}.\n' if pose else ''
+        # "Answer in German" instead made the model comment every tool call and drive detours
         return (f'{now}{self.memory.describe(pose)}\nCurrent command of the user: '
                 f'"{self._request}". Answer in the language of this command.')
 
     # Drives
 
-    def drive(self, pose: Pose, name: str) -> str:
-        """Fold the arm, then drive to a pose. name is what the model calls the place."""
+    def drive(self, pose: Pose, name: str, back: bool = False) -> str:
+        """Fold the arm, then drive to a pose. name is what the model calls the place.
+        back: this is the way back already."""
         command = self.memory.command
         if command.drives >= self.memory.max_drives:
             return (f'The robot did not drive to {name}: {command.drives} drives are the limit '
@@ -94,7 +116,7 @@ class Fetching:
         self._moved()
         if arrived:
             command.reached.append(name)
-            return f'The robot arrived at {name}.{note}{self._lost_on_the_way()}'
+            return f'The robot arrived at {name}.{note}{self._lost_on_the_way(back)}'
         return (f'The robot did not reach {name}: {reason}.{note} The rest of the request is '
                 'cancelled. Tell the user the reason.')
 
@@ -109,7 +131,7 @@ class Fetching:
         if pose is not None and same_pose(pose, place.pose):
             return (f'The robot did not move: it already stands at {title}. '
                     + self.memory.describe_places())
-        return self.drive(place.pose, title)
+        return self.drive(place.pose, title, back=True)
 
     def _prepare_drive(self) -> tuple[Outcome, str]:
         """Also notices whether the claw has lost its object, or holds an unknown one."""
@@ -125,8 +147,8 @@ class Fetching:
                 self.memory.held = HeldObject('an unknown object', 'an unknown place')
         return outcome, note
 
-    def _lost_on_the_way(self) -> str:
-        """Whether the claw has lost its object during the drive. Moves nothing then."""
+    def _lost_on_the_way(self, back: bool) -> str:
+        """Whether the claw has lost its object during the drive. Moves nothing."""
         held = self.memory.held
         if held is None:
             return ''
@@ -134,8 +156,10 @@ class Fetching:
         if not outcome.ok or outcome.result.holding:
             return ''
         self.memory.held = None
+        next_step = '' if back else (
+            ' Call drive_back now, without any text. Tell the user only after that.')
         return (f' But the claw is empty now: {held.name} was lost on the way. It is not known '
-                'where it is, it may lie on the robot.')
+                f'where it is, it may lie on the robot.{next_step}')
 
     def _moved(self) -> None:
         self._detection = None
@@ -304,7 +328,7 @@ class Fetching:
         outcome = self._skills.run('pick_object')
         if not outcome.ran:
             return f'Not picked, no attempt used: {outcome.message}.'
-        self._kinect = ''
+        self._kinect = 'down'
         if self._navigator.group.stop_reason:
             return (f'The pick did not finish: {outcome.message}. It is not known whether the '
                     f'claw holds {name}.')
@@ -318,6 +342,8 @@ class Fetching:
             return (f'{attempt}: the claw holds {name} now. {outcome.message}. The robot is still '
                     f'at the table. The request of the user was: "{self._request}"')
         result = outcome.result
+        if result and result.failed_stage in ('detect', 'fold'):
+            self._docked = ''  # the object is not there anymore, picking again is useless
         stage = f' at the stage "{result.failed_stage}"' if result and result.failed_stage else ''
         text = f'{attempt} failed{stage}: {outcome.message}.'
         if memory.command.picks >= limit:

@@ -352,7 +352,8 @@ def test_failed_pick_opens_the_claw_and_folds_the_arm(robot, broken, stage):
     robot.fail[broken] = RosError('bad luck')
     outcome, result = run(robot, 'pick_object')
     assert outcome == 'aborted' and result.failed_stage == stage
-    assert 'bad luck' in result.message and 'can be repeated' in result.message
+    again = 'drive_to_viewpoint, locate' if stage == 'detect' else 'can be repeated'
+    assert 'bad luck' in result.message and again in result.message
     assert result.arm_folded and robot.folded and robot.claw == 0.4
     assert robot.calls[robot.calls.index('open'):] == (
         ['open'] if stage == 'detect' else ['open', 'fold'])  # before the arm moved: only open
@@ -379,6 +380,8 @@ def test_a_lost_object_is_a_failure(robot, lost_after, grip, stage):
     outcome, result = run(robot, 'pick_object')
     assert outcome == 'aborted' and result.failed_stage == stage
     assert result.claw_position == pytest.approx(grip) and robot.claw == 0.4
+    # What falls while folding is no longer on the table
+    assert ('can be repeated' in result.message) == (stage != 'fold')
 
 
 def test_a_failed_recovery_is_reported(robot):

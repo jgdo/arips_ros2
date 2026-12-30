@@ -47,6 +47,8 @@ Only one UI can run at a time; a second agent refuses to start.
 | `/arips_rai/reply` | `std_msgs/String` | answer |
 | `/arips_rai/status` | `std_msgs/String` | `ready` or the current tool call, every second |
 
+Tool calls and their results are written to the log.
+
 ## Named locations
 
 Add them with *Add location* in the semantic map panel of RViz: click and drag to set position
@@ -71,6 +73,8 @@ viewpoint. An object that is not in the file can be fetched if the command names
 - The agent remembers the last 10 places, what is in the claw and where objects were seen, until
   it is closed. "Drive back" is the start of the command, or the place before if the robot has
   not driven in this command.
+- If the object is lost on the way, the robot returns to where the command started and says so. An
+  object that fell on the robot itself cannot be picked up again.
 - At the end the claw only opens: the object drops where the folded arm holds it.
 
 ## Setup

@@ -16,7 +16,7 @@ from rai.communication.ros2 import ROS2Connector
 from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import Trigger
 
-from arips_rai.fetching import Fetching
+from arips_rai.fetching import Fetching, language_of
 from arips_rai.knowledge import KnowledgeBook
 from arips_rai.locations import LocationBook
 from arips_rai.navigation import Navigator
@@ -65,9 +65,9 @@ detect_object, dock_at_object and pick_object. Every step is a tool call without
 Start at once, even if the robot is in another room.
 - If the object is not found, search again from another viewpoint. If picking fails, pick again. \
 Every result says whether attempts are left.
-- After picking, do what is left of the request. To bring, fetch or get an object: drive_back, \
-then open_claw. To take it to a named location: navigate_to_location at once, without \
-drive_back. If it was only to be picked up: stay at the table, keep it in the claw and tell the \
+- After picking, do what is left of the request. To bring, fetch or get an object ("bring", \
+"hol"): drive_back, then open_claw. To take it to a named location: navigate_to_location at \
+once, without drive_back. If it was only to be picked up: stay at the table, keep it in the claw and tell the \
 user.
 - If you give up on an object, use drive_back to return to where the command started, then tell \
 the user what failed.
@@ -135,6 +135,14 @@ def trim_history(messages: list[BaseMessage], max_turns: int, max_chars: int = 0
             message for message in messages[:1] if isinstance(message, SystemMessage)]
 
 
+def language_changed(messages: list[BaseMessage]) -> bool:
+    """Whether the user has switched the language. The model otherwise goes on in the old one, even
+    if the prompt names the new one. What matters of earlier commands is in the task memory."""
+    languages = [language_of(message.text) for message in messages
+                 if isinstance(message, HumanMessage)][-2:]
+    return len(languages) == 2 and all(languages) and languages[0] != languages[1]
+
+
 class AripsAgent(Runnable):
     """Runs one user command. The message list is extended in place, as in RAI's agents."""
 
@@ -158,6 +166,8 @@ class AripsAgent(Runnable):
         self.navigator.start_run()
         messages = input['messages']
         if self.fetching:
+            if language_changed(messages):
+                trim_history(messages, 1)
             trim_history(messages, self.max_turns, self.max_chars_fetching)
             self.fetching.start_command(messages[-1].text)
         else:

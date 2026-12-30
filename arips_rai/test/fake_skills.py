@@ -177,9 +177,11 @@ class FakeSkills:
             result.failed_stage = 'detect'
             return 'The robot is not docked.'
         if outcome:
-            result.failed_stage = 'grasp'
-            return (f'Failed at the stage grasp: {outcome}. The claw is open, the arm is folded. '
-                    'pick_object can be repeated from here')
+            fallen = 'folding' in outcome
+            stage = result.failed_stage = 'fold' if fallen else 'grasp'
+            return (f'Failed at the stage {stage}: {outcome}. The claw is open, the arm is folded. '
+                    + ('Use drive_to_viewpoint, locate_object and dock_at_object again' if fallen
+                       else 'pick_object can be repeated from here'))
         self.held = self.docked
         result.claw_position = 0.4
         result.message = 'The claw holds something (position 0.40 rad) and the arm is folded'

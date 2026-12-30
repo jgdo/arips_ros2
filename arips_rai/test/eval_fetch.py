@@ -32,6 +32,7 @@ STEPS = {'drive_to_viewpoint': 'v', 'locate_object': 'l', 'dock_at_object': 'd',
 FETCH = 'vldp'
 MISS = 'No object found, 0 hits.'
 STUCK = 'Moving to tool0 at (0.293, -0.041, 0.877) failed (MoveIt error code -6)'
+FALLEN = 'The object was lost while folding the arm, it may lie on the robot'
 SLIP = 'The claw closed to 0.01 rad, there is nothing between the fingers'
 
 
@@ -79,6 +80,16 @@ CASES = [
           'Bring mir den Schraubenzieher'], (FETCH + 'no') * 2 + FETCH + 'ppn', OFFICE,
          script={'pick_object': ['', ''] + [STUCK] * 3}, dropped=[(CUBE, OFFICE)] * 2,
          words='nicht|konnte|kein'),
+    Case(['Bring mir den Schraubenzieher', 'Hol mir den grünen Würfel',
+          'Bring me the green cube from the table'], FETCH + 'ppn' + FETCH + 'no' + '(vl){3}n',
+         OFFICE, script={'pick_object': [STUCK] * 3, 'locate_object': ['', ''] + [MISS] * 3},
+         dropped=[(CUBE, OFFICE)], words=r'\b(not|unable|couldn.t|failed)\b'),
+    # Lost on the way to the hallway
+    Case(['Pick up the green cube, drive to the hallway, drop it and drive back'],
+         FETCH + 'nn', OFFICE, script={'prepare_drive': ['', 'lost']}, words=FAILED),
+    # The object falls on the robot while the arm is folded
+    Case(['Bring me the green cube from the table'], FETCH + '(vl|l)+n', OFFICE,
+         script={'pick_object': [FALLEN], 'locate_object': ['', MISS, MISS]}, words=FAILED),
     Case(['Bring me the green cube from the table'] * 2, (FETCH + 'no?') * 2, OFFICE,
          script={'open_claw': ['lost', 'lost']}, words='lost'),
 ]

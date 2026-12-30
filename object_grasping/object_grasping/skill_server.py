@@ -369,8 +369,9 @@ class SkillServer:
             result.arm_folded = self._arm_folded()
             if not result.arm_folded:
                 again = 'Use prepare_drive before anything else'
-            elif 'no longer in place' in str(error):
-                again = 'Use locate_object and dock_at_object again'
+            elif result.failed_stage in ('detect', 'fold'):
+                # The robot or the object is not where it was
+                again = 'Use drive_to_viewpoint, locate_object and dock_at_object again'
             else:
                 again = 'pick_object can be repeated from here'
             raise RosError(f'Failed at the stage {result.failed_stage}: {error}. {recovery}. '
