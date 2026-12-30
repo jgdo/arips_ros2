@@ -224,58 +224,229 @@
   object: red black screwdriver
   truth: 'yes'
   note: right
-  held_back: true
 - image: outlined_close2_cube.jpg
   check: outlined
   object: green cube
   truth: 'yes'
   note: right, the screwdriver touches the outline
-  held_back: true
 - image: outlined_rfloorhid1_cube.jpg
   check: outlined
   object: green cube
   truth: 'yes'
   note: right, partly hidden
-  held_back: true
 - image: outlined_rno5_sd.jpg
   check: outlined
   object: red black screwdriver
   truth: 'yes'
   note: right
-  held_back: true
 - image: outlined_rcut6_cube.jpg
   check: outlined
   object: green cube
   truth: 'yes'
   note: right
-  held_back: true
 - image: outlined_close2_sd.jpg
   check: outlined
   object: green cube
   truth: 'no'
   note: screwdriver outlined, the cube touches it
-  held_back: true
 - image: outlined_n4_sd.jpg
   check: outlined
   object: green cube
   truth: 'no'
   note: screwdriver outlined
-  held_back: true
 - image: outlined_rfloor6_cube.jpg
   check: outlined
   object: red black screwdriver
   truth: 'no'
   note: cube outlined
-  held_back: true
 - image: outlined_rempty4_box.jpg
   check: outlined
   object: green cube
   truth: 'no'
   note: table outlined
-  held_back: true
 - image: outlined_rempty4_box.jpg
   check: outlined
   object: red black screwdriver
   truth: 'no'
   note: table outlined
+- image: outlined_h0_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_h0_sd.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: screwdriver outlined
+  held_back: true
+- image: outlined_h1_cube.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'no'
+  note: cube outlined
+  held_back: true
+- image: outlined_h1_sd.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_h2_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_h2_sd.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: screwdriver outlined
+  held_back: true
+- image: outlined_h3_cube.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'no'
+  note: cube outlined
+  held_back: true
+- image: outlined_h3_sd.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_h4_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_h4_sd.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: screwdriver outlined
+  held_back: true
+- image: outlined_h5_cube.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'no'
+  note: cube outlined
+  held_back: true
+- image: outlined_h5_sd.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_h6_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_h6_sd.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: screwdriver outlined
+  held_back: true
+- image: outlined_h7_cube.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'no'
+  note: cube outlined
+  held_back: true
+- image: outlined_h7_sd.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: claw_021254.jpg
+  check: lost
+  object: green cube
+  truth: 'yes'
+  note: on the robot
+- image: claw_022516.jpg
+  check: lost
+  object: green cube
+  truth: 'yes'
+  note: on the robot
+- image: claw_021143.jpg
+  check: lost
+  object: green cube
+  truth: 'yes'
+  note: on the floor
+- image: claw_021918.jpg
+  check: lost
+  object: green cube
+  truth: 'no'
+  note: not in view
+- image: claw_022148.jpg
+  check: lost
+  object: red black screwdriver
+  truth: 'no'
+  note: not in view
+- image: claw_023634.jpg
+  check: lost
+  object: green cube
+  truth: 'yes'
+  note: on the robot
+  held_back: true
+- image: claw_024122.jpg
+  check: lost
+  object: green cube
+  truth: 'yes'
+  note: on the robot
+  held_back: true
+- image: claw_023232.jpg
+  check: lost
+  object: green cube
+  truth: 'yes'
+  note: on the robot
+  held_back: true
+- image: claw_025413.jpg
+  check: lost
+  object: red black screwdriver
+  truth: 'yes'
+  note: on the robot
+  held_back: true
+- image: claw_025253.jpg
+  check: lost
+  object: red black screwdriver
+  truth: 'yes'
+  note: on the robot, seen from its end
+  held_back: true
+- image: claw_025939.jpg
+  check: lost
+  object: red black screwdriver
+  truth: 'yes'
+  note: on the robot
+  held_back: true
+- image: claw_024509.jpg
+  check: lost
+  object: red black screwdriver
+  truth: 'no'
+  note: not in view
+  held_back: true
+- image: claw_031127.jpg
+  check: lost
+  object: green cube
+  truth: 'no'
+  note: not in view
+  held_back: true
+- image: claw_031228.jpg
+  check: lost
+  object: green cube
+  truth: 'no'
+  note: not in view
+  held_back: true
+- image: claw_023634.jpg
+  check: lost
+  object: red black screwdriver
+  truth: 'no'
+  note: not in view
   held_back: true

@@ -195,8 +195,17 @@ class Fetching:
         self.memory.held = None
         next_step = '' if back else (
             ' Call drive_back now, without any text. Tell the user only after that.')
-        return (f' But the claw is empty now: {held.name} was lost on the way. It is not known '
-                f'where it is, it may lie on the robot.{next_step}')
+        return (f' But the claw is empty now: {held.name} was lost on the way. '
+                f'{self._where_is(held.name)}{next_step}')
+
+    def _where_is(self, name: str) -> str:
+        """A lost object: the wrist camera looks down past the claw onto the robot."""
+        seen = self._check_image('lost', name)
+        if seen and seen.verdict == 'yes':
+            return f'It seems to be visible in the image of the wrist camera: {seen.seen}'
+        note = (' The image of the wrist camera does not show it.'
+                if seen and seen.verdict == 'no' else '')
+        return f'It is not known where it is, it may lie on the robot.{note}'
 
     def _moved(self) -> None:
         self._detection = None
@@ -422,5 +431,5 @@ class Fetching:
             return f'The claw is open and has dropped {held.name}{place}.{table}{note}'
         if held:
             return (f'The claw is open, but it was already empty: {held.name} was lost on the '
-                    'way. It is not known where it is now, it may lie on the robot.')
+                    f'way. {self._where_is(held.name)}')
         return 'The claw is open. ' + ('Something fell out.' if dropped else 'It was empty.')

@@ -87,6 +87,7 @@ fetching are checked with an image:
 |---|---|---|
 | `visible` | nothing was detected | Kinect |
 | `outlined` | after a detection: is it the wanted object? | part of the Kinect image around it |
+| `lost` | the claw has lost the object during a drive: where is it? | wrist |
 | `in_claw` | after picking and before opening the claw | wrist |
 
 - The answer is a second opinion. It is added to the result of the step and never replaces the

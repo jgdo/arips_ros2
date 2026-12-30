@@ -83,19 +83,27 @@
 - **A small object must be enlarged.** At 1 m, the 4 cm cube is 14 pixels wide. An outline drawn on
   its contour hid it, and the model could not name it in the whole image. The detection now leaves a
   gap between object and outline, and the question gets an enlarged square around it.
-- **Reliability in the simulation** ([eval_vision.py](../../arips_rai/test/eval_vision.py), 50 questions
-  about 47 images). All three checks reach 90 % with images not used for tuning, so all run on their
-  own. One answer takes 0.6 to 0.8 s.
+- "Is the thing with an outline a screwdriver?" was too strict: the model compared details and denied
+  7 of 29 correct outlines, although all 10 held-back images had passed. A live run showed it. The
+  question now is "could it be ..., no only if it is clearly something else". Ten images are too few
+  to trust a check.
+- **Reliability in the simulation** ([eval_vision.py](../../arips_rai/test/eval_vision.py), 81 questions).
+  All four checks reach 90 % with images not used for tuning, so all run on their own. One answer
+  takes 0.6 to 0.9 s.
 
   | Check | Tuning | Held back | Errors |
   |---|---|---|---|
   | `visible` | 6 of 6 | 10 of 10 | |
-  | `outlined` | 3 of 4 | 10 of 10 | screwdriver not recognized in its own outline |
+  | `outlined` | 14 of 14 | 16 of 16 | |
   | `in_claw` | 8 of 10 | 9 of 10 | wrong "yes": an object behind or below the empty claw |
+  | `lost` | 5 of 5 | 9 of 10 | wrong "no": a screwdriver on the robot |
 
-  The claw check made no error in 125 further images of the same scenes, but a stronger JPEG
-  compression is enough to flip a hard case. Its errors miss a loss and do not raise a false alarm;
-  the claw joint notices a loss anyway. Check real camera images separately before relying on this.
+  Larger sets of similar images, not in the repository: `outlined` 31 of 32 held back (each image
+  asked for both objects), `lost` 43 of 44 held back, `in_claw` no error in 125. The errors change
+  with small differences of the image: a stronger JPEG compression is enough to flip a hard case.
+
+  The errors of the claw check miss a loss and do not raise a false alarm; the claw joint notices a
+  loss anyway. Check real camera images separately before relying on any of this.
 
 Not built: the model could choose the viewpoint. The code knows only geometry and cannot conclude
 that another object hides the target. First step: the model passes a wish such as side or distance,

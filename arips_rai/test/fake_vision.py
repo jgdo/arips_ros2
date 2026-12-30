@@ -31,6 +31,8 @@ class FakeVision:
             return Answer('yes', f'A {text} is outlined.')
         if name == 'visible':
             return Answer('no', 'There is a table with nothing on it.')
+        if name == 'lost':
+            return Answer('yes', f'A {text} lies on the yellow base of the robot.')
         if name == 'in_claw' or text.startswith('wrist'):
             return Answer('yes' if held else 'no',
                           f'A {held} is held.' if held else 'The fingers are empty.')

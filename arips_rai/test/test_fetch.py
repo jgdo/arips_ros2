@@ -475,6 +475,21 @@ def test_image_when_nothing_is_found(setup, see, verdict, text):
     assert vision.asked == [('visible', 'red black screwdriver', '')]
 
 
+@pytest.mark.parametrize('verdict, text', [
+    ('yes', 'seems to be visible in the image of the wrist camera: On the robot.'),
+    ('no', 'may lie on the robot. The image of the wrist camera does not show it.'),
+    ('unclear', 'not known where it is, it may lie on the robot.')])
+@pytest.mark.parametrize('skill, replies', [('prepare_drive', ('', 'lost')),
+                                            ('open_claw', ('lost',))])
+def test_image_of_a_lost_object(setup, see, skill, replies, verdict, text):
+    see(lost=Answer(verdict, 'On the robot.'))
+    setup.pick()
+    setup.server.script = {skill: list(replies)}
+    answer = setup.call('drive_back') + setup.call('open_claw')
+    assert 'was lost on the' in answer and text in answer
+    assert setup.memory.held is None
+
+
 def test_failing_vision_changes_nothing(setup, see):
     texts = []
     for use in (False, True):

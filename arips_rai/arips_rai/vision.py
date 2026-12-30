@@ -40,11 +40,14 @@ CLAW_VIEW = 'A gripper with two fingers comes into this image from the left edge
 # By the name of the check. {object} is the description used for the detection.
 QUESTIONS = {
     'visible': ('kinect', 'Is there a {object} in this image, at least partly visible?'),
-    'outlined': ('kinect', 'One thing in this image has a red outline. Is the outlined thing a '
-                           '{object}?'),
+    'outlined': ('kinect', 'Someone has circled one thing in this image. Could the circled thing '
+                           'be a {object}? Compare its colors and shape. Answer "no" only if it is '
+                           'clearly something else.'),
     'in_claw': ('wrist', CLAW_VIEW + 'Is the space between its two fingers filled by an object '
                 '({object}), or is it empty, so that the background is visible between them? '
                 'Answer "yes" if an object fills it.'),
+    'lost': ('wrist', 'Is there a {object} somewhere in this image, for example on the robot or on '
+                      'the floor? Say where it lies.'),
 }
 # Checks that run on their own. Only those that proved reliable in test/eval_vision.py.
 AUTOMATIC = frozenset(QUESTIONS)
@@ -136,6 +139,7 @@ class VisionModel:
             answer = json.loads(response.choices[0].message.content)
             verdict = answer['answer'] if yes_no else ''
             seen = ' '.join(answer['seen'].split())
+            seen += '' if seen.endswith(('.', '!', '?')) else '.'
         except (OpenAIError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
             self._slot = None  # the server may have been restarted with other options
             raise VisionError(f'no usable answer about the image ({error!r:.200})') from error
