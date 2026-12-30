@@ -30,9 +30,22 @@
   moves make it rare, but at 60 % it still happened once while other programs loaded the computer. [grasping.launch.py](../../arips_gazebo/launch/grasping.launch.py) therefore sets
   `max_velocity_scaling: 0.6`, for the simulation only. Moves by others, such as the door actions,
   are not changed by this.
-- **Turning shakes the cube out of the simulated claw.** While the robot drove from the table to the
-  office, the claw lost the cube during the first turns (up to about 1 rad/s) in most runs. The
-  cube then lay on the robot's base and arrived with it.
+- **The simulated claw lost objects because its fingers ran into their velocity limit.** It looked like
+  turning shook the cube out, but the cube also fell while the arm folded with the robot at rest.
+  DART drops the servo of a joint while it is faster than its velocity limit (the likely reason for
+  the runaway arm joints above, too). `gz_ros2_control` tells the mimicking finger to correct its error
+  within one step (1/120 s), so 0.0083 rad of error already command the 1 rad/s of the URDF. Both
+  fingers then turned on together at 1 rad/s without grip force. [sim.launch.py](../../arips_gazebo/launch/sim.launch.py)
+  raises the limit of the two claw joints to 20 rad/s, for the simulation only.
+- **An object still slips down in the simulated claw**, by about 0.5 to 1 mm at a time, several mm in
+  20 s. Each time the gap between the fingers closes suddenly, as if a contact were missing for a step.
+  `pick_depth` in [grasping.launch.py](../../arips_gazebo/launch/grasping.launch.py) therefore grips
+  5 mm lower than before, which leaves more of the cube above the fingertips. With both changes the cube
+  arrived in the claw in 8 of 8 drives, but had slipped by up to 14 mm. The fingertips came down
+  to 13 mm above the table at the cube and 5 mm at the screwdriver, so do not grip much lower.
+  Tried in one or two runs each without a better result: a stronger mimicking finger (0.3 Nm), five
+  times the grip force, lighter fingers, fingers with more inertia, a friction of 2 instead of 1000,
+  boxes as fingertips.
 - Detection of the cube in the `lu` world is checked from the poses of
   [sample_grasp_poses.py](../../arips_gazebo/scripts/sample_grasp_poses.py). The measured xy
   position is the mean of the visible surface points, so it lies up to about 1 cm from

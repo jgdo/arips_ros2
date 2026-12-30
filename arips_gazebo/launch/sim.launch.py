@@ -1,6 +1,7 @@
 import os
 import sys
 
+import xacro
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
@@ -12,7 +13,7 @@ from launch.actions import (
     Shutdown,
 )
 from launch.event_handlers import OnProcessExit, OnProcessIO
-from launch.substitutions import Command, LaunchConfiguration
+from launch.substitutions import LaunchConfiguration
 from launch.utilities import perform_substitutions
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -29,6 +30,10 @@ DEFAULT_SPAWN_POSES = {
     # Inside the booth. The robot has to back out before it can turn.
     'lu': (0.0, 0.0, 0.0),
 }
+
+# See simulated_urdf()
+CLAW_JOINTS = ('joint_claw_active', 'joint_claw_passive')
+CLAW_VELOCITY_LIMIT = 20.0  # [rad/s]
 
 
 def world_name(context):
@@ -89,13 +94,29 @@ def start_gazebo(context):
     ]
 
 
+def simulated_urdf(xacro_file):
+    """The URDF with a higher velocity limit of the claw joints than on the real robot.
+
+    A joint in DART that is faster than its velocity limit loses its servo force. The mimicking
+    finger is told to correct its error within one simulation step, so 0.5 deg were enough to
+    reach the 1 rad/s of the URDF. Both fingers then turned on without grip force, and the
+    object slipped out of the claw.
+    """
+    robot = xacro.process_file(xacro_file).documentElement
+    for joint in robot.getElementsByTagName('joint'):
+        if joint.parentNode is robot and joint.getAttribute('name') in CLAW_JOINTS:
+            for limit in joint.getElementsByTagName('limit'):
+                limit.setAttribute('velocity', str(CLAW_VELOCITY_LIMIT))
+    return robot.toxml()
+
+
 def generate_launch_description():
     pkg_share = get_package_share_directory('arips_gazebo')
     urdf_file = os.path.join(pkg_share, 'urdf', 'arips_sim.urdf.xacro')
     bridge_config = os.path.join(pkg_share, 'config', 'bridge.yaml')
     controllers_config = os.path.join(pkg_share, 'config', 'controllers.yaml')
 
-    robot_description = ParameterValue(Command(['xacro ', urdf_file]), value_type=str)
+    robot_description = ParameterValue(simulated_urdf(urdf_file), value_type=str)
 
     # Lets Gazebo resolve package://arips_description/meshes/... and package://arips_maps/assets/...
     resource_path = AppendEnvironmentVariable(
