@@ -257,6 +257,14 @@ def test_object_lost(setup, skill):
     assert setup.memory.held is None
 
 
+def test_object_lost_during_the_drive(setup):
+    setup.pick()
+    setup.server.script = {'prepare_drive': ['', 'lost']}
+    answer = setup.call('drive_back')
+    assert 'arrived at P1 (office).' in answer and 'green cube was lost on the way' in answer
+    assert setup.memory.held is None
+
+
 def test_one_object_at_a_time(setup):
     setup.pick()
     for name, arguments in [('drive_to_viewpoint', {'object': 'screwdriver'}),
@@ -430,6 +438,9 @@ def test_memory_is_fresh_in_every_request(setup):
     assert 'start of the command "go"' in first
     assert 'In the claw: green cube' in first and 'In the claw: nothing' in second
     assert messages[-1].content == 'done'
+    # Failures of earlier commands count for nothing until the first tool call
+    assert agent.NEW_COMMAND in first and agent.NEW_COMMAND not in second
+    assert 'Current command of the user: "go"' in setup.fetching.describe_state()
 
 
 def test_trim_by_size():

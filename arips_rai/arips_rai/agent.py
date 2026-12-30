@@ -83,6 +83,10 @@ STATE = """
 Current state:
 {memory}"""
 
+# Without this, the model answered a repeated command with the failure of the last one
+NEW_COMMAND = """
+Nothing has been done for this command yet. Earlier failures do not count: if the user wants something done, do it now with the tools, also if the same failed before."""
+
 
 def object_prompt() -> str:
     """The navigation prompt, extended by the object tools. The changing part is at the end.
@@ -110,7 +114,8 @@ class CurrentPromptModel:
         return CurrentPromptModel(self._model.bind_tools(tools), self._prompt)
 
     def invoke(self, messages: list[BaseMessage], config: RunnableConfig | None = None):
-        messages[0] = SystemMessage(self._prompt())
+        new = NEW_COMMAND if isinstance(messages[-1], HumanMessage) else ''
+        messages[0] = SystemMessage(self._prompt() + new)
         return self._model.invoke(messages, config=config)
 
 

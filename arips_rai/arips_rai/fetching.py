@@ -20,8 +20,8 @@ from arips_rai.task_memory import HeldObject, Pose, TaskMemory, same_pose
 MAP = 'map'
 ROBOT = 'arips_wheel_center'
 AT_LOCATION = 0.3  # [m]
-GIVE_UP = ('No attempts are left in this command. Drive back to where the command started, then '
-           'tell the user.')
+GIVE_UP = ('No attempts are left in this command. Call drive_back now, without any text. Tell the '
+           'user only after that.')
 TILT_DEG = {'table': -45.0, 'down': -90.0}
 
 
@@ -73,7 +73,8 @@ class Fetching:
         """For the system prompt of every request, without coordinates."""
         pose = self._robot_pose(timeout=0.5)
         now = f'The robot is now here: {self._place_name(pose)}.\n' if pose else ''
-        return now + self.memory.describe(pose)
+        return (f'{now}{self.memory.describe(pose)}\nCurrent command of the user: '
+                f'"{self._request}". Answer in the language of this command.')
 
     # Drives
 
@@ -93,7 +94,7 @@ class Fetching:
         self._moved()
         if arrived:
             command.reached.append(name)
-            return f'The robot arrived at {name}.{note}'
+            return f'The robot arrived at {name}.{note}{self._lost_on_the_way()}'
         return (f'The robot did not reach {name}: {reason}.{note} The rest of the request is '
                 'cancelled. Tell the user the reason.')
 
@@ -123,6 +124,18 @@ class Fetching:
             elif not held and outcome.result.holding:
                 self.memory.held = HeldObject('an unknown object', 'an unknown place')
         return outcome, note
+
+    def _lost_on_the_way(self) -> str:
+        """Whether the claw has lost its object during the drive. Moves nothing then."""
+        held = self.memory.held
+        if held is None:
+            return ''
+        outcome = self._skills.run('prepare_drive')
+        if not outcome.ok or outcome.result.holding:
+            return ''
+        self.memory.held = None
+        return (f' But the claw is empty now: {held.name} was lost on the way. It is not known '
+                'where it is, it may lie on the robot.')
 
     def _moved(self) -> None:
         self._detection = None
@@ -324,5 +337,5 @@ class Fetching:
             return f'The claw is open and has dropped {held.name}{place}.{table}'
         if held:
             return (f'The claw is open, but it was already empty: {held.name} was lost on the '
-                    'way and is not here.')
+                    'way. It is not known where it is now, it may lie on the robot.')
         return 'The claw is open. ' + ('Something fell out.' if dropped else 'It was empty.')

@@ -31,6 +31,7 @@ STEPS = {'drive_to_viewpoint': 'v', 'locate_object': 'l', 'dock_at_object': 'd',
          'pick_object': 'p', 'open_claw': 'o', 'drive': 'n'}
 FETCH = 'vldp'
 MISS = 'No object found, 0 hits.'
+STUCK = 'Moving to tool0 at (0.293, -0.041, 0.877) failed (MoveIt error code -6)'
 SLIP = 'The claw closed to 0.01 rad, there is nothing between the fingers'
 
 
@@ -71,6 +72,15 @@ CASES = [
     Case(['Bring me the green cube', 'Bring me the green cube'], (FETCH + 'no') * 2, OFFICE,
          dropped=[(CUBE, OFFICE)] * 2),
     Case(['Pick up the screwdriver'], FETCH, TABLE, held=SCREWDRIVER),
+    # A failure must not keep the model from trying the same again, nor English from German
+    Case(['Pick up the screwdriver', 'Pick up the screwdriver'], FETCH + 'ppn' + FETCH, TABLE,
+         script={'pick_object': [STUCK] * 3}, held=SCREWDRIVER),
+    Case(['Bring me the green cube from the table', 'Bring me the green cube from the table',
+          'Bring mir den Schraubenzieher'], (FETCH + 'no') * 2 + FETCH + 'ppn', OFFICE,
+         script={'pick_object': ['', ''] + [STUCK] * 3}, dropped=[(CUBE, OFFICE)] * 2,
+         words='nicht|konnte|kein'),
+    Case(['Bring me the green cube from the table'] * 2, (FETCH + 'no?') * 2, OFFICE,
+         script={'open_claw': ['lost', 'lost']}, words='lost'),
 ]
 # Not used for tuning. A case that fails here moves to CASES when the prompt is changed for it.
 HELD_BACK = [

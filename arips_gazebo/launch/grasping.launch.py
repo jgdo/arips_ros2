@@ -21,6 +21,9 @@ def generate_launch_description():
         # 3 mm lower than on the real robot (0.01), the simulated fingers otherwise
         # hold only the top of a 4 cm cube
         'pick_depth': 0.013,
+        # At full speed the arm joints reach the velocity limit of the URDF (1 rad/s). In
+        # Gazebo a joint then sometimes ignores its commands and turns on up to its end stop.
+        'max_velocity_scaling': 0.85,
     }
     return LaunchDescription([
         DeclareLaunchArgument(
