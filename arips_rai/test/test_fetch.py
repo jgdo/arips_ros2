@@ -622,6 +622,20 @@ def test_memory_is_fresh_in_every_request(setup):
     assert agent.NEW_COMMAND in first and agent.NEW_COMMAND not in second
 
 
+def test_dropping_an_object_drops_the_history(setup):
+    def run(*texts):
+        messages = [SystemMessage('s')] + [HumanMessage(text) for text in texts]
+        graph = SimpleNamespace(invoke=lambda *args, **kwargs: None)
+        agent.AripsAgent(graph, lambda: 's', setup.navigator, setup.fetching).invoke(
+            {'messages': messages})
+        return len(messages)
+    assert run('first', 'second') == 3
+    setup.pick()
+    setup.call('open_claw')
+    assert run('first', 'second') == 2
+    assert run('first', 'second') == 3
+
+
 def test_trim_by_size():
     def history():
         return [SystemMessage('s')] + [HumanMessage('x' * 100) for _ in range(5)]

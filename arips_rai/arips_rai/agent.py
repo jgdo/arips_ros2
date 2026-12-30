@@ -97,8 +97,7 @@ Current state:
 # Without this, the model answered a repeated command with the failure of the last one
 NEW_COMMAND = """
 Nothing has been done for this command yet. If the same failed in an earlier command, try it \
-again with the tools. An object that was dropped on the robot can be on the table again: search \
-there."""
+again with the tools."""
 
 
 def object_prompt(vision: bool = False) -> str:
@@ -185,7 +184,9 @@ class AripsAgent(Runnable):
         self.navigator.start_run()
         messages = input['messages']
         if self.fetching:
-            if language_changed(messages):
+            # After dropping an object, the model otherwise declined to fetch it again, because it
+            # had said that the object lies on the robot
+            if language_changed(messages) or self.fetching.memory.command.dropped:
                 trim_history(messages, 1)
             trim_history(messages, self.max_turns, self.max_chars_fetching)
             self.fetching.start_command(messages[-1].text)

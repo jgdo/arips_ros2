@@ -65,6 +65,9 @@
 - After several commands in one conversation, the model once drove back with the cube and only
   announced that it was ready to bring it. Fake skills had not shown this. The result of `drive_back`
   therefore tells the same as that of a drive to a named location.
+- In Gazebo, the model declined to fetch an object again that it had dropped, because its last answer
+  said that the object lies on the robot. A sentence in the prompt did not help. The earlier turns are
+  now dropped after a command that dropped an object, as after a change of the language.
 - The memory of what the claw holds is compared with the claw only before and after a drive and when
   the claw opens. If somebody else opens the claw, the agent still says that it holds the object.
 - A pick that was stopped can leave the object in the claw. The next search asks for it first
