@@ -65,8 +65,10 @@ class TextInterface(BaseCallbackHandler):
     def on_tool_start(self, serialized, input_str, *, inputs=None, **kwargs) -> None:
         values = ', '.join(str(value) for value in (inputs or {}).values())
         self._set_status(f'{serialized["name"]}({values})')
+        self._node.get_logger().info(f'Tool call: {self._status}')
 
     def on_tool_end(self, output, **kwargs) -> None:
+        self._node.get_logger().info(f'Tool result: {getattr(output, "content", output)}')
         self._set_status('thinking')
 
     def _reply(self, text: str) -> None:
