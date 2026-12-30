@@ -106,5 +106,22 @@ class OpenClawTool(FetchingTool):
         return self.fetching.open_claw()
 
 
+class LookInput(BaseModel):
+    camera: Literal['kinect', 'wrist'] = Field(
+        description="'kinect' to see the surroundings, 'wrist' to see the claw")
+    question: str = Field(description='One question about the image, in English')
+
+
+class LookTool(FetchingTool):
+    name: str = 'look'
+    description: str = (
+        'Ask one question about the current camera image, if the user asks what is to be seen or '
+        'to find out why a step failed. Nothing moves. The answer can be wrong.')
+    args_schema: Type[BaseModel] = LookInput
+
+    def _run(self, camera: str, question: str) -> str:
+        return self.fetching.look(camera, question)
+
+
 OBJECT_TOOLS = [DriveToViewpointTool, TiltKinectTool, DetectObjectTool, DockAtObjectTool,
                 PickObjectTool, DriveBackTool, OpenClawTool]

@@ -62,6 +62,41 @@
   command. `ActionGroup.start_run()` therefore waits for the answers to an earlier stop.
 - In YAML 1.1 (PyYAML) the key `on:` is read as `True`. The knowledge file uses `furniture:`.
 
+## Camera images
+
+- An image question is a request of its own ([vision.py](../../arips_rai/arips_rai/vision.py)); only
+  the text of the answer enters the conversation. RAI would add an image as a user message, which
+  `trim_history` counts as a command.
+- llama-server divides `--ctx-size` by the number of slots, so the start script multiplies it: each
+  slot has the full context. Image questions name the last slot (`id_slot`). Without it, the server
+  can choose the slot of the conversation, which then has to be read again.
+- **Wording matters more than expected.** Tested with images from the simulation:
+  - The model sometimes answered with the text of the question, or in another language. "Always write
+    English" and a minimum length of the sentence helped.
+  - "Is a green cube held between the fingertips?" got a wrong "yes" for some empty claws. The
+    question now is whether an object fills the space between the fingers *or the background is
+    visible there*. It tells whether something is held, not what: with the cube in the claw, the
+    question for the screwdriver also got "yes".
+  - The sentence comes before the verdict in the JSON answer, so that the model describes first.
+  - With the choice "not a yes/no question", the model chose "unclear" for nearly everything. Code now
+    decides from the question whether a verdict is asked for.
+- **A small object must be enlarged.** At 1 m, the 4 cm cube is 14 pixels wide. An outline drawn on
+  its contour hid it, and the model could not name it in the whole image. The detection now leaves a
+  gap between object and outline, and the question gets an enlarged square around it.
+- **Reliability in the simulation** ([eval_vision.py](../../arips_rai/test/eval_vision.py), 50 questions
+  about 47 images). All three checks reach 90 % with images not used for tuning, so all run on their
+  own. One answer takes 0.6 to 0.8 s.
+
+  | Check | Tuning | Held back | Errors |
+  |---|---|---|---|
+  | `visible` | 6 of 6 | 10 of 10 | |
+  | `outlined` | 3 of 4 | 10 of 10 | screwdriver not recognized in its own outline |
+  | `in_claw` | 8 of 10 | 9 of 10 | wrong "yes": an object behind or below the empty claw |
+
+  The claw check made no error in 125 further images of the same scenes, but a stronger JPEG
+  compression is enough to flip a hard case. Its errors miss a loss and do not raise a false alarm;
+  the claw joint notices a loss anyway. Check real camera images separately before relying on this.
+
 Not built: the model could choose the viewpoint. The code knows only geometry and cannot conclude
 that another object hides the target. First step: the model passes a wish such as side or distance,
 and the code finds a safe pose for it. Second step: the model proposes a pose from the map, and the

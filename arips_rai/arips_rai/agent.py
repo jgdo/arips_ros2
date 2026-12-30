@@ -2,6 +2,7 @@
 
 import argparse
 import time
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,12 +21,14 @@ from arips_rai.fetching import Fetching, language_of
 from arips_rai.knowledge import KnowledgeBook
 from arips_rai.locations import LocationBook
 from arips_rai.navigation import Navigator
-from arips_rai.object_tools import OBJECT_TOOLS
+from arips_rai.object_tools import OBJECT_TOOLS, LookTool
 from arips_rai.skills import SkillClient
 from arips_rai.task_memory import TaskMemory
 from arips_rai.tools import GetRobotLocationTool, ListLocationsTool, NavigateToLocationTool
+from arips_rai.vision import Cameras, Vision, VisionLog, VisionModel
 
 STOP_SERVICE = '/arips_rai/stop'
+VISION_LOG = '~/.ros/arips_rai_images'
 
 SYSTEM_PROMPT = """You control ARIPS, a wheeled robot in an indoor environment.
 Your only abilities are your tools: listing locations, telling where the robot is, and driving \
@@ -78,6 +81,14 @@ search there. Without that, do not search: say that you do not know where the ob
 more tools. Tell the user the reason.
 - Say that an object was found, picked up, brought or lost only if a tool result says so."""
 
+LOOK_RULES = """
+
+Questions about what there is to see, such as "what is on the table?":
+- Answer them with look. Do not use detect_object and do not pick anything up.
+- For a question about furniture, call drive_to_viewpoint for "objects" on it, then tilt_kinect \
+to the table, then look, and tell the user what look says.
+- Do not use look to check a step that succeeded."""
+
 STATE = """
 
 Current state:
@@ -89,15 +100,20 @@ Nothing has been done for this command yet. If the same failed in an earlier com
 again with the tools."""
 
 
-def object_prompt() -> str:
-    """The navigation prompt, extended by the object tools. The changing part is at the end.
+def object_prompt(vision: bool = False) -> str:
+    """The navigation prompt, extended by the object tools and, with vision, by look. The changing part is at the end.
 
     The rules for driving stay behind those for objects: the other way round, the model applied
     the retries for objects to failed drives.
     """
     head, rules = SYSTEM_PROMPT.split('{locations}\n\n')
     start = head.index('Your only abilities')
-    return (f'{head[:start]}{OBJECT_ABILITIES}\n\n{{locations}}\n\n{OBJECT_RULES}\n\n'
+    abilities, objects = OBJECT_ABILITIES, OBJECT_RULES
+    if vision:
+        abilities = abilities.replace(
+            'and fetching', 'asking about the images of its cameras, and fetching')
+        objects += LOOK_RULES
+    return (f'{head[:start]}{abilities}\n\n{{locations}}\n\n{objects}\n\n'
             f'{rules}{STATE}')
 
 
@@ -193,6 +209,8 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument('--use-sim-time', type=boolean, default=False)
     parser.add_argument('--object-skills', type=boolean, default=True)
     parser.add_argument('--knowledge-file', default='')
+    parser.add_argument('--vision', type=boolean, default=True)
+    parser.add_argument('--vision-log', default=VISION_LOG)
     return parser.parse_args()
 
 
@@ -213,9 +231,18 @@ def create_connector(node_name: str, use_sim_time: bool) -> ROS2Connector:
     return connector
 
 
+def create_vision(connector: ROS2Connector, log_folder: str = VISION_LOG) -> Vision:
+    """Questions about the camera images, answered by the same language model server."""
+    config_path = Path(get_package_share_directory('arips_rai')) / 'config' / 'config.toml'
+    config = tomllib.loads(config_path.read_text())['openai']
+    return Vision(connector.node, VisionModel(config['base_url'], config['complex_model']),
+                  Cameras(connector.node), VisionLog(Path(log_folder)) if log_folder else None)
+
+
 def create_agent(connector: ROS2Connector, object_skills: bool = True, knowledge_file: str = '',
-                 **llm_options) -> AripsAgent:
-    """Create the agent. Without object_skills it can only drive to named locations."""
+                 vision: Vision | None = None, **llm_options) -> AripsAgent:
+    """Create the agent. Without object_skills it can only drive to named locations, and vision
+    is not used."""
     node = connector.node
     share = Path(get_package_share_directory('arips_rai'))
     book = LocationBook(node)
@@ -224,7 +251,7 @@ def create_agent(connector: ROS2Connector, object_skills: bool = True, knowledge
     if object_skills:
         knowledge = KnowledgeBook(knowledge_file or share / 'config' / 'knowledge.yaml')
         fetching = Fetching(connector, book, knowledge, TaskMemory(), navigator,
-                            SkillClient(node, navigator.group))
+                            SkillClient(node, navigator.group), vision)
 
     def handle_stop(request, response):
         navigator.stop()
@@ -248,7 +275,7 @@ def create_agent(connector: ROS2Connector, object_skills: bool = True, knowledge
             connector=connector, book=book, navigator=navigator, fetching=fetching),
     ]
     if fetching:
-        template = object_prompt()
+        template = object_prompt(vision is not None)
 
         def prompt() -> str:
             return template.format(locations=book.describe(), knowledge=knowledge.describe(),
@@ -256,6 +283,8 @@ def create_agent(connector: ROS2Connector, object_skills: bool = True, knowledge
 
         llm = CurrentPromptModel(llm, prompt)
         tools += [tool(connector=connector, fetching=fetching) for tool in OBJECT_TOOLS]
+        if vision:
+            tools.append(LookTool(connector=connector, fetching=fetching))
     else:
         def prompt() -> str:
             return SYSTEM_PROMPT.format(locations=book.describe())

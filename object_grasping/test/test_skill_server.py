@@ -284,6 +284,8 @@ def test_locate_uses_the_hit_closest_to_the_expected_position(robot):
     assert outcome == 'succeeded' and result.score == pytest.approx(0.7)
     assert result.hits == 3 and result.table_found
     assert bytes(result.image.data[:2]) == b'\xff\xd8'
+    region = result.region
+    assert (region.x_offset, region.y_offset, region.width, region.height) == (33, 20, 2, 2)
     assert locate(robot)[1].score == pytest.approx(0.9)
     robot.depth[:, :15] = 0  # the best one has no depth
     assert locate(robot)[1].score == pytest.approx(0.8)
@@ -308,6 +310,7 @@ def test_nothing_found(robot, tilt, hint):
     outcome, result = locate(robot)
     assert outcome == 'aborted' and 'No "cube" found in the Kinect image' in result.message
     assert hint in result.message and len(result.image.data) and result.hits == 0
+    assert result.region.width == 0
 
 
 @pytest.mark.parametrize('angle', [-91.0, 1.0, 30.0, math.nan])

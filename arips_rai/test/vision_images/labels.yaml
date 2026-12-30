@@ -1,0 +1,281 @@
+# Labels from the true poses in the simulation and from looking at the images, not from the model
+- image: claw_021250.jpg
+  check: in_claw
+  object: green cube
+  truth: 'yes'
+  note: held above the table
+- image: claw_021252.jpg
+  check: in_claw
+  object: green cube
+  truth: 'yes'
+  note: held, arm half folded
+- image: claw_022208.jpg
+  check: in_claw
+  object: green cube
+  truth: 'yes'
+  note: held, arm folded
+- image: claw_022221.jpg
+  check: in_claw
+  object: green cube
+  truth: 'yes'
+  note: held in the office
+- image: claw_021143.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty and open, the cube lies on the floor behind it
+- image: claw_021125.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty and closed, the cube is falling behind the table edge
+- image: claw_021254.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty, the cube lies on the robot
+- image: claw_022516.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty and closed, the cube lies on the robot
+- image: claw_022148.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty and open
+- image: claw_021918.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty and open
+- image: claw_024440.jpg
+  check: in_claw
+  object: green cube
+  truth: 'yes'
+  note: held, the shadow of the arm beside it
+  held_back: true
+- image: claw_023631.jpg
+  check: in_claw
+  object: green cube
+  truth: 'yes'
+  note: cube is slipping, but still between the fingers
+  held_back: true
+- image: claw_025228.jpg
+  check: in_claw
+  object: red black screwdriver
+  truth: 'yes'
+  note: held at its shaft
+  held_back: true
+- image: claw_025355.jpg
+  check: in_claw
+  object: red black screwdriver
+  truth: 'yes'
+  note: held, only its black end is visible
+  held_back: true
+- image: claw_025411.jpg
+  check: in_claw
+  object: red black screwdriver
+  truth: 'yes'
+  note: held in the office
+  held_back: true
+- image: claw_025253.jpg
+  check: in_claw
+  object: red black screwdriver
+  truth: 'no'
+  note: empty, the screwdriver lies on the robot
+  held_back: true
+- image: claw_025413.jpg
+  check: in_claw
+  object: red black screwdriver
+  truth: 'no'
+  note: empty, the screwdriver lies on the robot
+  held_back: true
+- image: claw_023232.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty and closed, the cube lies on the robot
+  held_back: true
+- image: claw_024122.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty, the cube lies on the robot
+  held_back: true
+- image: claw_023634.jpg
+  check: in_claw
+  object: green cube
+  truth: 'no'
+  note: empty, the cube lies on the robot
+  held_back: true
+- image: view_n1.jpg
+  check: visible
+  object: green cube
+  truth: 'yes'
+  note: on the table
+- image: view_n1.jpg
+  check: visible
+  object: red black screwdriver
+  truth: 'yes'
+  note: on the table
+- image: view_n1.jpg
+  check: visible
+  object: table lamp
+  truth: 'no'
+  note: never there
+- image: view_nocube1.jpg
+  check: visible
+  object: green cube
+  truth: 'no'
+  note: only the screwdriver is there
+- image: view_nocube2.jpg
+  check: visible
+  object: green cube
+  truth: 'no'
+  note: only the screwdriver is there
+- image: view_empty3.jpg
+  check: visible
+  object: red black screwdriver
+  truth: 'no'
+  note: empty table
+- image: view_r3.jpg
+  check: visible
+  object: green cube
+  truth: 'yes'
+  note: on the table
+  held_back: true
+- image: view_rfloorhid1.jpg
+  check: visible
+  object: green cube
+  truth: 'yes'
+  note: on the floor, partly hidden by the table
+  held_back: true
+- image: view_rbehind6.jpg
+  check: visible
+  object: red black screwdriver
+  truth: 'yes'
+  note: far away, only the black end is visible
+  held_back: true
+- image: view_rfloor6.jpg
+  check: visible
+  object: green cube
+  truth: 'yes'
+  note: on the floor
+  held_back: true
+- image: view_rcut5.jpg
+  check: visible
+  object: red black screwdriver
+  truth: 'yes'
+  note: at the border of the image
+  held_back: true
+- image: view_rhid3.jpg
+  check: visible
+  object: green cube
+  truth: 'no'
+  note: completely hidden behind the table
+  held_back: true
+- image: view_rno5.jpg
+  check: visible
+  object: green cube
+  truth: 'no'
+  note: only the screwdriver is there
+  held_back: true
+- image: view_rnosd6.jpg
+  check: visible
+  object: red black screwdriver
+  truth: 'no'
+  note: only the cube is there
+  held_back: true
+- image: view_rempty4.jpg
+  check: visible
+  object: green cube
+  truth: 'no'
+  note: empty table
+  held_back: true
+- image: view_r2.jpg
+  check: visible
+  object: cup
+  truth: 'no'
+  note: never there
+  held_back: true
+- image: outlined_n1_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right
+- image: outlined_n1_sd.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: screwdriver outlined
+- image: outlined_n2_sd.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'yes'
+  note: right
+- image: outlined_n2_cube.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'no'
+  note: cube outlined
+- image: outlined_n3_sd.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_close2_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right, the screwdriver touches the outline
+  held_back: true
+- image: outlined_rfloorhid1_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right, partly hidden
+  held_back: true
+- image: outlined_rno5_sd.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_rcut6_cube.jpg
+  check: outlined
+  object: green cube
+  truth: 'yes'
+  note: right
+  held_back: true
+- image: outlined_close2_sd.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: screwdriver outlined, the cube touches it
+  held_back: true
+- image: outlined_n4_sd.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: screwdriver outlined
+  held_back: true
+- image: outlined_rfloor6_cube.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'no'
+  note: cube outlined
+  held_back: true
+- image: outlined_rempty4_box.jpg
+  check: outlined
+  object: green cube
+  truth: 'no'
+  note: table outlined
+  held_back: true
+- image: outlined_rempty4_box.jpg
+  check: outlined
+  object: red black screwdriver
+  truth: 'no'
+  note: table outlined
+  held_back: true

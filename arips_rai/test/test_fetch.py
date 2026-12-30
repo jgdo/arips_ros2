@@ -27,12 +27,14 @@ from arips_rai.fetching import Fetching, language_of  # noqa: E402
 from arips_rai.knowledge import KnowledgeBook  # noqa: E402
 from arips_rai.locations import LocationBook  # noqa: E402
 from arips_rai.navigation import Navigator  # noqa: E402
-from arips_rai.object_tools import OBJECT_TOOLS  # noqa: E402
+from arips_rai.object_tools import OBJECT_TOOLS, LookTool  # noqa: E402
 from arips_rai.skills import SkillClient  # noqa: E402
 from arips_rai.task_memory import TaskMemory  # noqa: E402
 from arips_rai.tools import NavigateToLocationTool  # noqa: E402
+from arips_rai.vision import Answer, VisionError  # noqa: E402
 from fake_nav import FakeNav  # noqa: E402
 from fake_skills import FakeSkills  # noqa: E402
+from fake_vision import FakeVision  # noqa: E402
 
 OFFICE = (-1.0, 0.5)
 
@@ -425,6 +427,89 @@ def test_lost_server(ros):
             ros.connector.node, ros.navigator.group, server_timeout=2.0, lost_timeout=1.0)
     ros.fresh()
     assert 'arrived' in ros.call('navigate_to_location', location='hallway')
+
+
+@pytest.fixture
+def see(setup):
+    def use(**answers):
+        fake = FakeVision(setup.server, **answers)
+        setup.fetching._vision = fake
+        setup.tools['look'] = LookTool(connector=setup.connector, fetching=setup.fetching)
+        return fake
+    return use
+
+
+def test_images_confirm(setup, see):
+    vision = see()
+    assert 'camera image confirms that it is green cube' in setup.detect()
+    setup.call('dock_at_object')
+    assert 'wrist camera agrees: A green cube is held.' in setup.call('pick_object')
+    setup.call('drive_back')
+    answer = setup.call('open_claw')
+    assert 'dropped green cube' in answer and 'camera' not in answer
+    assert vision.asked == [('outlined', 'green cube', '')] + [
+        ('in_claw', 'green cube', 'green cube')] * 2
+
+
+def test_images_disagree_but_do_not_steer(setup, see):
+    no = Answer('no', 'A shoe.')
+    see(outlined=no, in_claw=no)
+    answer = setup.detect()
+    assert 'green cube found' in answer and 'does not look like green cube: A shoe.' in answer
+    assert 'in front of green cube' in setup.call('dock_at_object')
+    answer = setup.call('pick_object')
+    assert 'claw holds green cube now' in answer and 'claw seems to be empty: A shoe.' in answer
+    assert setup.memory.held.name == 'green cube'
+    answer = setup.call('open_claw')
+    assert 'dropped green cube' in answer and 'claw seemed to be empty' in answer
+
+
+@pytest.mark.parametrize('verdict, text', [
+    ('yes', 'But the camera image seems to show it: On the floor. Try another viewpoint.'),
+    ('no', 'does not seem to show it either: On the floor. Try another viewpoint.'),
+    ('unclear', '0 hits. Try another viewpoint.')])
+def test_image_when_nothing_is_found(setup, see, verdict, text):
+    vision = see(visible=Answer(verdict, 'On the floor.'))
+    setup.server.script = {'locate_object': ['No object found, 0 hits.']}
+    assert setup.detect('screwdriver').endswith(text)
+    assert vision.asked == [('visible', 'red black screwdriver', '')]
+
+
+def test_failing_vision_changes_nothing(setup, see):
+    texts = []
+    for use in (False, True):
+        setup.fresh()
+        if use:
+            vision = see(outlined=VisionError('timeout'), look=VisionError('timeout'))
+        texts.append([setup.pick(), setup.call('drive_back'), setup.call('open_claw')])
+    assert texts[0] == texts[1]
+    assert len(vision.asked) == 1   # not tried again in this command
+    assert setup.call('look', camera='wrist', question='?') == 'No answer: timeout.'
+
+
+def test_only_reliable_checks_run_on_their_own(setup, see):
+    vision = see()
+    vision.automatic = {'in_claw'}
+    setup.pick()
+    assert [name for name, *_ in vision.asked] == ['in_claw']
+
+
+def test_look(setup, see):
+    see(look=Answer('', 'A table with a cube.'))
+    setup.call('tilt_kinect', view='down')
+    assert setup.call('look', camera='kinect', question='What is there?') == (
+        'In the image of the kinect camera: A table with a cube. The Kinect looks straight down '
+        'at the robot and the floor before it.')
+    see(look=Answer('no', 'It is empty.'))
+    assert setup.call('look', camera='wrist', question='Is it held?') == (
+        'In the image of the wrist camera: Answer: no. It is empty.')
+    setup.navigator.stop()
+    assert 'the user stopped' in setup.call('look', camera='wrist', question='?')
+
+
+def test_prompt_mentions_look_only_with_vision():
+    assert 'look' not in agent.object_prompt()
+    assert 'use look' in agent.object_prompt(vision=True)
 
 
 class StubModel:

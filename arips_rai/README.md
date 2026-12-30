@@ -77,6 +77,28 @@ viewpoint. An object that is not in the file can be fetched if the command names
   object that fell on the robot itself cannot be picked up again.
 - At the end the claw only opens: the object drops where the folded arm holds it.
 
+## Camera images
+
+With the vision file of the language model (see Setup), the agent can also judge single images of
+the Kinect and the wrist camera. You can ask "What do you see on the table?", and some steps of
+fetching are checked with an image:
+
+| Check | When | Image |
+|---|---|---|
+| `visible` | nothing was detected | Kinect |
+| `outlined` | after a detection: is it the wanted object? | part of the Kinect image around it |
+| `in_claw` | after picking and before opening the claw | wrist |
+
+- The answer is a second opinion. It is added to the result of the step and never replaces the
+  measured one, such as the claw position. If both disagree, the result says so.
+- Only checks that proved reliable run on their own: `AUTOMATIC` in
+  [vision.py](arips_rai/vision.py). The numbers are in
+  [the notes](../docs/engineering/language-agent.md#camera-images); they hold for the simulation only.
+- Without the vision file, camera image or answer, the step goes on without the check.
+- `vision:=false` switches all of it off.
+- The images and answers of the last 20 commands that used one are in `~/.ros/arips_rai_images`
+  (`vision_log:=...`, empty for none), one folder per command with `answers.jsonl`.
+
 ## Setup
 
 `<ws>` is the colcon workspace. The two folders are marked for colcon to skip them.
@@ -101,12 +123,15 @@ viewpoint. An object that is not in the file can be fetched if the command names
      with `--strip-components=1`
    - `llm/models/`: `Qwen3.5-9B-UD-Q4_K_XL.gguf` from
      [unsloth/Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF)
+   - for camera images also `mmproj-F16.gguf` from there, saved as
+     `llm/models/mmproj-Qwen3.5-9B-F16.gguf`. The start script uses it if it exists. It needs
+     about 1.3 GB more GPU memory, including a second slot for these questions.
 
 3. `colcon build --packages-up-to arips_rai` in `<ws>`.
 
 On another computer, choose the llama.cpp build for its CPU, GPU and driver. The server URL is
-set in [config.toml](config/config.toml), model file, context size, slots and GPU layers are
-options of [start_llm_server.sh](scripts/start_llm_server.sh).
+set in [config.toml](config/config.toml), model file, vision file, context size, slots and GPU
+layers are options of [start_llm_server.sh](scripts/start_llm_server.sh).
 
 ## Tests
 
@@ -116,7 +141,7 @@ in their ROS domain, so use one without a running robot or simulation.
 ```bash
 export ROS_DOMAIN_ID=42
 cd <ws>/src/arips_ros2/arips_rai
-# Tools and stop handling, without the language model
+# Tools, stop handling and image questions, without the language model
 <ws>/.venv-rai/bin/python -m pytest -p no:launch_testing -p no:launch_ros test
 # 50 commands with the language model, the server must be running
 cd config && export PYTHONPATH=$PYTHONPATH:../test
@@ -125,9 +150,11 @@ cd config && export PYTHONPATH=$PYTHONPATH:../test
 # Fetching objects, with failures of the skills
 <ws>/.venv-rai/bin/python ../test/eval_fetch.py
 <ws>/.venv-rai/bin/python ../test/eval_fetch.py --held-back
+# Real answers of the model about labelled images; the evaluations above use invented ones
+<ws>/.venv-rai/bin/python ../test/eval_vision.py
 ```
 
-Run the evaluation after changing the prompt, the tools, the model or the server options. With
+Run the evaluations after changing the prompt, the tools, the model or the server options. With
 `--one-conversation`, some answers differ because the test moves the robot between commands.
 
 To try the UIs without a robot, start `test/fake_skills.py`, or `test/fake_nav.py` for driving

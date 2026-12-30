@@ -19,6 +19,7 @@ from rclpy.executors import MultiThreadedExecutor
 from arips_rai.agent import create_agent, create_connector
 from fake_nav import FakeNav, LOCATIONS
 from fake_skills import FakeSkills
+from fake_vision import FakeVision
 
 # command, expected places, error of the fake navigation, words expected in the answer
 CASES = [
@@ -98,7 +99,8 @@ def main():
     executor.add_node(nav_node)
     threading.Thread(target=executor.spin, daemon=True).start()
     connector = create_connector('arips_rai_eval', False)
-    agent = create_agent(connector, object_skills=arguments.object_skills)
+    agent = create_agent(connector, object_skills=arguments.object_skills,
+                         vision=FakeVision(skills) if arguments.object_skills else None)
     time.sleep(1.0)
 
     names = {(loc.position.x, loc.position.y): loc.names[0] for loc in LOCATIONS}

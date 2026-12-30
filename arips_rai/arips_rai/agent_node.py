@@ -14,7 +14,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from openai import APIConnectionError
 from std_msgs.msg import String
 
-from arips_rai.agent import AripsAgent, create_agent, create_connector, parse_arguments
+from arips_rai.agent import (
+    AripsAgent, create_agent, create_connector, create_vision, parse_arguments)
 
 STOP_WORDS = {'stop', 'stopp', 'halt', 'anhalten'}
 
@@ -88,8 +89,9 @@ def main():
     rclpy.init()
     # The connector spins the node in its own thread.
     connector = create_connector('arips_rai_agent', arguments.use_sim_time)
+    vision = create_vision(connector, arguments.vision_log) if arguments.vision else None
     interface = TextInterface(connector.node, create_agent(
-        connector, arguments.object_skills, arguments.knowledge_file))
+        connector, arguments.object_skills, arguments.knowledge_file, vision))
     connector.node.get_logger().info('ARIPS agent ready')
     try:
         while rclpy.ok():

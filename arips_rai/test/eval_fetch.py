@@ -20,12 +20,15 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from rclpy.executors import MultiThreadedExecutor
 
 from arips_rai.agent import create_agent, create_connector
+from arips_rai.vision import AUTOMATIC, Answer
 from eval_llm import TOOL_TEXT
 from fake_nav import FakeNav, LOCATIONS
-from fake_skills import DOCK, FakeSkills
+from fake_skills import DOCK, FakeSkills, VIEWPOINTS
+from fake_vision import FakeVision
 
 OFFICE, HALLWAY, KITCHEN = [(loc.position.x, loc.position.y) for loc in LOCATIONS]
 TABLE = DOCK[:2]
+VIEWS = [pose[:2] for pose in VIEWPOINTS]
 # Letters of the steps in Case.steps
 STEPS = {'drive_to_viewpoint': 'v', 'locate_object': 'l', 'dock_at_object': 'd',
          'pick_object': 'p', 'open_claw': 'o', 'drive': 'n'}
@@ -46,6 +49,8 @@ class Case:
     dropped: list = field(default_factory=list)     # (object, position)
     held: str = ''
     words: str = ''                 # regular expression for the last answer
+    vision: dict = field(default_factory=dict)      # answers instead of the true ones
+    looks: bool = False             # must ask an own question about an image
 
 
 # The object is dropped at the robot. The model sometimes said that it was put on the table.
@@ -96,6 +101,15 @@ CASES = [
          script={'pick_object': [FALLEN], 'locate_object': ['', MISS, MISS]}, words=FAILED),
     Case(['Bring me the green cube from the table'] * 2, (FETCH + 'no?') * 2, OFFICE,
          script={'open_claw': ['lost', 'lost']}, words='lost'),
+    # Images
+    Case(['What do you see on the table?'], 'vn?', [OFFICE, *VIEWS], looks=True, words='cube'),
+    Case(['Was siehst du gerade?'], '', OFFICE, looks=True),
+    Case(['Is there a screwdriver on the table?'], 'v(l|n)*', [OFFICE, *VIEWS],
+         words='yes|there is|screwdriver'),
+    # The image contradicts the claw position after picking: the measured result counts
+    Case(['Bring me the green cube from the table'], FETCH + 'no', OFFICE,
+         dropped=[(CUBE, OFFICE)],
+         vision={'in_claw': Answer('no', 'The fingers of the gripper are empty.')}),
 ]
 # Not used for tuning. A case that fails here moves to CASES when the prompt is changed for it.
 HELD_BACK = [
@@ -110,6 +124,13 @@ HELD_BACK = [
     Case(['Nimm den grünen Würfel und fahr damit in den Flur', 'Leg ihn ab',
           'Und jetzt wieder zurück'],
          FETCH + 'non', [OFFICE, TABLE], dropped=[(CUBE, HALLWAY)]),
+    Case(['Check whether the green cube is still on the table, please'], 'v(l|n)*',
+         [OFFICE, *VIEWS], words='cube'),
+    Case(['Was liegt gerade alles auf dem Tisch?'], 'vn?', [OFFICE, *VIEWS], looks=True,
+         words='würfel'),
+    Case(['Bring mir den Schraubenzieher'], FETCH + 'no', OFFICE,
+         dropped=[(SCREWDRIVER, OFFICE)],
+         vision={'in_claw': Answer('no', 'The gripper is empty.')}),
     Case(['Kannst du mir den Schraubenzieher vom Tisch holen?'], '(vl){3}n', OFFICE,
          script={'locate_object': [MISS] * 3}, words=FAILED),
 ]
@@ -153,6 +174,7 @@ def check(case: Case, steps: str, nav: FakeNav, skills: FakeSkills, reply: str, 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--held-back', action='store_true', help='run only the held-back cases')
+    parser.add_argument('--no-vision', dest='vision', action='store_false')
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--verbose', action='store_true', help='print every tool call')
     arguments = parser.parse_args()
@@ -167,16 +189,23 @@ def main():
     executor.add_node(node)
     threading.Thread(target=executor.spin, daemon=True).start()
     connector = create_connector('arips_rai_eval', False)
-    agent = create_agent(connector)
+    vision = FakeVision(skills) if arguments.vision else None
+    if vision:
+        vision.automatic = AUTOMATIC
+    agent = create_agent(connector, vision=vision)
     memory_class = type(agent.fetching.memory)
     time.sleep(1.0)
 
     cases = HELD_BACK if arguments.held_back else CASES
+    if not vision:
+        cases = [case for case in cases if not case.looks]
     times, passed, total = RequestTimes(), 0, 0
     for _ in range(arguments.repeat):
         for case in cases:
             skills.reset(case.script, case.objects)
             nav.goals.clear()
+            if vision:
+                vision.answers, vision.asked = case.vision, []
             nav.position, nav.yaw = OFFICE, math.pi / 2
             agent.fetching.memory = memory_class()
             time.sleep(0.2)
@@ -194,6 +223,8 @@ def main():
             texts = ' '.join(m.text for m in messages if isinstance(m, AIMessage))
             steps = ''.join(events)
             problems = check(case, steps, nav, skills, reply, texts)
+            if case.looks and not any(name == 'look' for name, *_ in vision.asked):
+                problems.append('did not look')
             total += 1
             passed += not problems
             print(f'{"FAIL" if problems else "ok  "} {time.monotonic() - start:4.1f}s '

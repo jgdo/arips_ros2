@@ -11,5 +11,6 @@ uint32 hits
 bool table_found                        # Needed for DockAtObject
 float64 tilt_deg                        # Of the Kinect during the detection
 sensor_msgs/CompressedImage image       # Kinect image, the used hit is outlined
+sensor_msgs/RegionOfInterest region     # Of the used hit in the image, empty without a hit
 ---
 string step  # What the skill is doing right now

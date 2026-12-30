@@ -41,6 +41,7 @@ FOLD_RETRY_S = 1.0
 TILT_RANGE = (-90.0, 0.0)  # [deg] limits of kinect_joint in the URDF
 LOOKS_DOWN = -80.0  # [deg] from here on the Kinect sees only what is directly before the robot
 FAR_FROM_EXPECTED = 0.5  # [m]
+OUTLINE_GAP = 4  # [px] so that the outline does not hide a small object
 # The pipeline names the buttons of grasp_ui
 SKILL_TEXTS = (
     ('Press "Reset arm" first', 'Use prepare_drive first'),
@@ -288,6 +289,9 @@ class SkillServer:
             raise RosError(f'{error}. {view}') from error
         result.score = float(detection.scores[detection.selected])
         self._fill_image(result.image, frame, [detection.mask])
+        box = cv2.boundingRect(np.ascontiguousarray(detection.mask, dtype=np.uint8))
+        (result.region.x_offset, result.region.y_offset,
+         result.region.width, result.region.height) = map(int, box)
         rotation, translation = node.base_in_map(detection.stamp)
         base_position = detection.points.mean(axis=0)
         position = rotation @ base_position + translation
@@ -315,10 +319,12 @@ class SkillServer:
         """JPEG of the Kinect image with outlined masks."""
         bgr = cv2.cvtColor(frame.image, cv2.COLOR_RGB2BGR)
         for mask in masks:
+            size = 2 * OUTLINE_GAP + 1
+            wider = cv2.dilate(np.ascontiguousarray(mask, dtype=np.uint8),
+                               np.ones((size, size), np.uint8))
             contours, _ = cv2.findContours(
-                np.ascontiguousarray(mask, dtype=np.uint8), cv2.RETR_EXTERNAL,
-                cv2.CHAIN_APPROX_NONE)
-            cv2.drawContours(bgr, contours, -1, (0, 0, 255), 2)
+                wider, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cv2.drawContours(bgr, contours, -1, (0, 0, 255), 1)
         encoded, data = cv2.imencode(
             '.jpg', bgr, [cv2.IMWRITE_JPEG_QUALITY, int(self.node.p('jpeg_quality'))])
         if encoded:

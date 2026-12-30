@@ -22,7 +22,9 @@ def generate_launch_description():
     python = LaunchConfiguration('python')
     options = ['--use-sim-time', LaunchConfiguration('use_sim_time'),
                '--object-skills', LaunchConfiguration('object_skills'),
-               '--knowledge-file', LaunchConfiguration('knowledge_file')]
+               '--knowledge-file', LaunchConfiguration('knowledge_file'),
+               '--vision', LaunchConfiguration('vision'),
+               '--vision-log', LaunchConfiguration('vision_log')]
     # RAI reads config.toml from the working directory
     config_dir = os.path.join(share, 'config')
 
@@ -35,6 +37,12 @@ def generate_launch_description():
         DeclareLaunchArgument('knowledge_file',
                               default_value=os.path.join(share, 'config', 'knowledge.yaml'),
                               description='Furniture and objects the robot knows'),
+        DeclareLaunchArgument('vision', default_value='true',
+                              description='Questions about camera images when fetching objects, '
+                                          'needs the vision file of the language model'),
+        DeclareLaunchArgument('vision_log', default_value='~/.ros/arips_rai_images',
+                              description='Folder for the images and answers of the last 20 '
+                                          'commands, empty for none'),
         DeclareLaunchArgument('port', default_value='8501', description='Port of the chat page'),
         DeclareLaunchArgument('start_llm', default_value='true',
                               description='Start llama-server, false if it already runs'),

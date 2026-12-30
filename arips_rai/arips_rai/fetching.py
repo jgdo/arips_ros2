@@ -17,6 +17,7 @@ from arips_rai.locations import LocationBook, name_key
 from arips_rai.navigation import Navigator
 from arips_rai.skills import Outcome, SkillClient
 from arips_rai.task_memory import HeldObject, Pose, TaskMemory, same_pose
+from arips_rai.vision import Answer, Vision, VisionError, crop
 
 MAP = 'map'
 ROBOT = 'arips_wheel_center'
@@ -66,13 +67,16 @@ def _point(position) -> PointStamped:
 
 class Fetching:
     def __init__(self, connector: ROS2Connector, book: LocationBook, knowledge: KnowledgeBook,
-                 memory: TaskMemory, navigator: Navigator, skills: SkillClient):
+                 memory: TaskMemory, navigator: Navigator, skills: SkillClient,
+                 vision: Vision | None = None):
         self._connector = connector
         self._book = book
         self._knowledge = knowledge
         self.memory = memory
         self._navigator = navigator
         self._skills = skills
+        self._vision = vision
+        self._vision_works = True   # in this command
         self._target: Target | None = None
         # Valid until the robot moves
         self._detection: Detection | None = None
@@ -84,6 +88,9 @@ class Fetching:
 
     def start_command(self, text: str) -> None:
         self._request = text
+        self._vision_works = True
+        if self._vision:
+            self._vision.start_command(text)
         pose = self._robot_pose()
         if pose is None or self._pose is None or not same_pose(pose, self._pose):
             self._moved()  # somebody else may have moved the robot
@@ -94,6 +101,38 @@ class Fetching:
         pose = self._robot_pose(timeout=0.5)
         now = f'The robot is now here: {self._place_name(pose)}.\n' if pose else ''
         return now + self.memory.describe(pose)
+
+    # Images
+
+    def look(self, camera: str, question: str) -> str:
+        """Free question of the model."""
+        if self._navigator.group.stop_reason:
+            return f'No image was taken: {self._navigator.group.stop_reason}.'
+        view = {'table': ' The Kinect looks at what is in front of the robot.',
+                'down': ' The Kinect looks straight down at the robot and the floor before it.'
+                }.get(self._kinect, '') if camera == 'kinect' else ''
+        try:
+            answer = self._vision.look(camera, question)
+        except VisionError as error:
+            return f'No answer: {error}.'
+        verdict = f' Answer: {answer.verdict}.' if answer.verdict else ''
+        return f'In the image of the {camera} camera:{verdict} {answer.seen}{view}'
+
+    def _check_image(self, name: str, title: str, jpeg: bytes = b'',
+                     region: tuple = ()) -> Answer | None:
+        """A second opinion, None if there is none. Never raises, moves nothing."""
+        vision = self._vision
+        if (vision is None or name not in vision.automatic or not self._vision_works
+                or self._navigator.group.stop_reason):
+            return None
+        known = self._knowledge.find_object(title)
+        try:
+            return vision.check(
+                name, known.prompt if known else title, crop(jpeg, *region) if region else jpeg)
+        except VisionError as error:
+            self._vision_works = False  # do not wait for it again
+            self._connector.node.get_logger().warning(f'No image check: {error}')
+            return None
 
     # Drives
 
@@ -279,7 +318,13 @@ class Fetching:
         self._detection = None
         if not outcome.ok:
             end = GIVE_UP if self._no_detections_left() else 'Try another viewpoint.'
-            return f'{attempt}: {target.name} not found: {outcome.message}. {end}'
+            image = bytes(outcome.result.image.data) if outcome.result else b''
+            seen = self._check_image('visible', target.name, image) if image else None
+            note = {'yes': 'But the camera image seems to show it: ',
+                    'no': 'The camera image does not seem to show it either: ',
+                    }.get(seen.verdict, '') if seen else ''
+            note = f'{note}{seen.seen} ' if note else ''
+            return f'{attempt}: {target.name} not found: {outcome.message}. {note}{end}'
         result = outcome.result
         p = result.position.point
         target.expected = (p.x, p.y, p.z)
@@ -288,7 +333,16 @@ class Fetching:
         self._pose = self._robot_pose()
         table = ('' if result.table_found else ' But no table was found below it, which docking '
                  'needs. Detect it again from another viewpoint.')
-        return f'{attempt}: {target.name} found. {outcome.message}.{table}'
+        region = result.region
+        seen = self._check_image(
+            'outlined', target.name, bytes(result.image.data),
+            (region.x_offset, region.y_offset, region.width, region.height)
+        ) if region.width else None
+        note = {'yes': f' The camera image confirms that it is {target.name}.',
+                'no': f' But in the camera image, what was found does not look like {target.name}: '
+                      f'{seen.seen} It may be something else.',
+                }.get(seen.verdict, '') if seen else ''
+        return f'{attempt}: {target.name} found. {outcome.message}.{note}{table}'
 
     # Grasping it
 
@@ -336,9 +390,13 @@ class Fetching:
             pose = self._robot_pose()
             memory.held = HeldObject(name, self._place_name(pose) if pose else 'the table')
             memory.forget(name)
+            seen = self._check_image('in_claw', name)
+            note = {'yes': f' The wrist camera agrees: {seen.seen}',
+                    'no': f' But in the wrist camera image the claw seems to be empty: {seen.seen}',
+                    }.get(seen.verdict, '') if seen else ''
             # After so many steps the model tends to forget what exactly it was asked for
-            return (f'{attempt}: the claw holds {name} now. {outcome.message}. The robot is still '
-                    f'at the table. The request of the user was: "{self._request}"')
+            return (f'{attempt}: the claw holds {name} now. {outcome.message}.{note} The robot is '
+                    f'still at the table. The request of the user was: "{self._request}"')
         result = outcome.result
         if result and result.failed_stage in ('detect', 'fold'):
             self._docked = ''  # the object is not there anymore, picking again is useless
@@ -349,6 +407,7 @@ class Fetching:
         return f'{text} The robot is still at the table.'
 
     def open_claw(self) -> str:
+        seen = self._check_image('in_claw', self.memory.held.name) if self.memory.held else None
         outcome = self._skills.run('open_claw')
         if not outcome.ok:
             return f'The claw was not opened: {outcome.message}.'
@@ -358,7 +417,9 @@ class Fetching:
             pose = self._robot_pose()
             place = f' at this place: {self._place_name(pose)}' if pose else ''
             table = '' if self._docked else ' It lies on the robot or on the floor.'
-            return f'The claw is open and has dropped {held.name}{place}.{table}'
+            note = (' But before that, the claw seemed to be empty in the wrist camera image: '
+                    f'{seen.seen}' if seen and seen.verdict == 'no' else '')
+            return f'The claw is open and has dropped {held.name}{place}.{table}{note}'
         if held:
             return (f'The claw is open, but it was already empty: {held.name} was lost on the '
                     'way. It is not known where it is now, it may lie on the robot.')

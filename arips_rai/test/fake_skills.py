@@ -10,6 +10,8 @@ import math
 import threading
 import time
 
+import cv2
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Point, PoseStamped
 from rclpy.action import ActionServer, CancelResponse
@@ -20,6 +22,7 @@ from arips_rai.skills import ACTIONS, PREFIX
 from fake_nav import FakeNav
 
 VIEWPOINTS = [(0.9, -0.6, math.pi), (-1.0, -0.4, 0.0), (0.0, 0.5, -math.pi / 2)]
+IMAGE = cv2.imencode('.jpg', np.zeros((480, 640, 3), np.uint8))[1].tobytes()
 DOCK = (-0.7, -0.62, 0.0)
 OBJECTS = {'green cube': (-0.30, -0.62, 0.78), 'red black screwdriver': (-0.30, -0.87, 0.76)}
 
@@ -139,6 +142,7 @@ class FakeSkills:
 
     def _locate_object(self, goal, result, outcome):
         result.tilt_deg = self.tilt
+        result.image.data = IMAGE
         if self.tilt < -80.0:
             return 'Nothing found. The Kinect looks straight down, tilt it to about -45 deg first'
         self.located = ''
@@ -150,6 +154,8 @@ class FakeSkills:
             return outcome or 'No object found, 0 hits.'
         self.located = found
         result.score, result.hits = 0.87, 1
+        result.region.x_offset, result.region.y_offset = 300, 200
+        result.region.width, result.region.height = 20, 20
         result.table_found = outcome != 'no table'
         result.position.header.frame_id = 'map'
         point = result.position.point
