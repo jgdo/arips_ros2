@@ -62,6 +62,11 @@
   drive says that the claw still holds the object and repeats the request, it did not happen again.
   "Open it only if the user asked for that" was too strict there: "bring it to the kitchen" then
   ended with the object in the claw.
+- After several commands in one conversation, the model once drove back with the cube and only
+  announced that it was ready to bring it. Fake skills had not shown this. The result of `drive_back`
+  therefore tells the same as that of a drive to a named location.
+- The memory of what the claw holds is compared with the claw only before and after a drive and when
+  the claw opens. If somebody else opens the claw, the agent still says that it holds the object.
 - A pick that was stopped can leave the object in the claw. The next search asks for it first
   (`prepare_drive`); otherwise the robot would look on the table for what it holds.
 - The model picked again although the result said that the object had fallen. Code now refuses this

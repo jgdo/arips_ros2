@@ -134,7 +134,7 @@ def test_fetch_and_bring(setup):
     assert 'in front of green cube' in setup.call('dock_at_object')
     assert 'holds green cube' in setup.call('pick_object')
     assert setup.memory.held.name == 'green cube'
-    assert setup.call('drive_back') == 'The robot arrived at P1 (office).'
+    assert setup.call('drive_back').startswith('The robot arrived at P1 (office). The claw still')
     assert setup.nav.goals[-1] == pytest.approx((*OFFICE, 90.0), abs=0.01)
     assert 'dropped green cube' in setup.call('open_claw')
     assert setup.server.dropped == [('green cube', pytest.approx(OFFICE))]
@@ -412,7 +412,7 @@ def test_arriving_with_an_object(setup):
     setup.pick()
     answer = setup.call('navigate_to_location', location='hallway')
     assert 'still holds green cube' in answer and '"take the cube to the hallway"' in answer
-    assert 'still holds' not in setup.call('drive_back')
+    assert 'still holds green cube' in setup.call('drive_back')
 
 
 def test_dropped_object_lies_on_the_robot(setup):

@@ -160,8 +160,9 @@ class Fetching:
             dropped = (f' {command.dropped} most likely still lies {ON_ROBOT}. {SAY_SO}'
                        if command.dropped else '')
             text = f'The robot arrived at {name}.{note}{self._lost_on_the_way(back)}{dropped}'
-            if self.memory.held and not back:
-                # Without this, the model sometimes dropped the object without being asked to
+            if self.memory.held:
+                # Without this, the model sometimes dropped the object without being asked to, or
+                # kept it although it should bring it
                 text += (f' The claw still holds {self.memory.held.name}. Open it now if '
                          'the user wanted the object to be brought or dropped here, else keep it. '
                          f'The request of the user was: "{self._request}"')
